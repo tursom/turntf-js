@@ -78,7 +78,7 @@ npm run gen:proto
 - `sendMessage()` 返回的持久消息也会落 `CursorStore`
 - `ping()` / `pong`
 - `transientOnly` 与 `realtimeStream`
-- `unauthorized` 登录失败后停止重连
+- `unauthorized` / `unsupported_protocol_version` 以及登录成功响应版本不匹配后停止重连
 - 重连时从 `loadSeenMessages()` 恢复 `seen_messages`
 - 常见管理/查询 RPC
 - `resolveUserSessions()` 与按 `targetSession` 定向 `sendPacket()`

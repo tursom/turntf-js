@@ -43,7 +43,7 @@ export class DisconnectedError extends TurntfError {
 /**
  * 服务器返回错误响应时抛出的错误。
  * 包含服务器返回的错误码、错误消息和请求 ID。
- * 当错误码为 "unauthorized" 时，客户端将停止自动重连。
+ * 登录阶段错误码为 "unauthorized" 或 "unsupported_protocol_version" 时，客户端将停止自动重连。
  */
 export class ServerError extends TurntfError {
   readonly code: string;

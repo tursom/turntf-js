@@ -52,16 +52,19 @@ connectAndServe()
   │     ├─ user = { nodeId, userId }
   │     ├─ password = bcrypt 哈希值
   │     ├─ seen_messages = 从 CursorStore 加载的游标列表
-  │     └─ transient_only = ClientOptions.transientOnly
+  │     ├─ transient_only = ClientOptions.transientOnly
+  │     └─ protocol_version = 固定的 client-v1alpha5
   │
   ├─ 4. 等待并读取首帧 ServerEnvelope
   │     ├─ loginResponse → 登录成功
+  │     │     ├─ 校验 protocol_version == client-v1alpha5
   │     │     ├─ 设置 client.sessionRef
   │     │     ├─ 标记 connected = true
   │     │     ├─ 调用 handler.onLogin(loginInfo)
   │     │     └─ resolve connectWaiter
-  │     └─ error (code=unauthorized) → 设置 stopReconnect
-  │                       (其他 code) → 抛出 ServerError，触发重连
+  │     └─ error (code=unauthorized / unsupported_protocol_version)
+  │                         → 设置 stopReconnect 并抛出 ServerError
+  │             (其他 code) → 抛出 ServerError，触发重连
   │
   ├─ 5. 启动后台 pingLoop（每 pingIntervalMs 发一次 Ping）
   │
@@ -79,12 +82,16 @@ connectAndServe()
 | `password` | `passwordWireValue(credentials.password)` | bcrypt 哈希的密码值 |
 | `seen_messages` | `cursorStore.loadSeenMessages()` | 已确认落盘的消息游标数组 |
 | `transient_only` | `ClientOptions.transientOnly` | 是否仅需要瞬时流量 |
+| `protocol_version` | SDK 固定常量 | 固定为 `client-v1alpha5`，无配置项 |
 
 登录成功后的 `LoginResponse` 包含：
 
 - `user`：服务端返回的完整用户信息
-- `protocol_version`：协议版本标识（如 `"client-v1alpha1"`）
+- `protocol_version`：必须确认协议版本 `"client-v1alpha5"`
 - `session_ref`：当前会话引用（`servingNodeId` + `sessionId`）
+
+版本校验发生在 `sessionRef`、`connected` 和 `onLogin` 发布之前。空值或其他版本
+会抛出 `ProtocolError`，关闭当前连接并停止自动重连。
 
 ## 3. 消息处理循环
 
@@ -246,6 +253,8 @@ readLoop 退出
 
 - `client.close()` 被调用
 - 登录失败且 `ServerError.code === "unauthorized"`
+- 登录失败且 `ServerError.code === "unsupported_protocol_version"`
+- 登录成功响应版本为空或不匹配（`ProtocolError`）
 - `ClientOptions.reconnect = false`
 
 ## 6. 连接关闭

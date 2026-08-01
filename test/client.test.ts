@@ -49,6 +49,7 @@ describe("Client", () => {
       expect(loginBody.login.user).toEqual({ nodeId: "4096", userId: "1025" });
       expect(bcrypt.compareSync("alice-password", loginBody.login.password)).toBe(true);
       expect(loginBody.login.seenMessages).toEqual([]);
+      expect(loginBody.login.protocolVersion).toBe("client-v1alpha5");
 
       await conn.sendServerEnvelope({
         body: {
@@ -66,7 +67,7 @@ describe("Client", () => {
               updatedAt: "",
               originNodeId: "4096"
             },
-            protocolVersion: "client-v1alpha1",
+            protocolVersion: "client-v1alpha5",
             sessionRef: sessionRefRecord("session-alice")
           }
         }
@@ -138,7 +139,7 @@ describe("Client", () => {
       await client.close();
 
       expect(handler.logins).toHaveLength(1);
-      expect(handler.logins[0]?.protocolVersion).toBe("client-v1alpha1");
+      expect(handler.logins[0]?.protocolVersion).toBe("client-v1alpha5");
       expect(handler.logins[0]?.sessionRef).toEqual({ servingNodeId: "4096", sessionId: "session-alice" });
       expect(handler.logins[0]?.user.loginName).toBe("alice.login");
       expect(handler.messages).toHaveLength(2);
@@ -280,6 +281,94 @@ describe("Client", () => {
     }
   });
 
+  it("preserves unsupported protocol server errors and stops reconnecting", async () => {
+    const server = await TestServer.start();
+    const handler = new RecordingHandler();
+    const client = new Client({
+      baseUrl: server.baseUrl(),
+      credentials: {
+        nodeId: "4096",
+        userId: "1025",
+        password: plainPasswordSync("alice-password")
+      },
+      handler,
+      reconnect: true,
+      initialReconnectDelayMs: 10,
+      maxReconnectDelayMs: 20,
+      requestTimeoutMs: 200,
+      pingIntervalMs: 60_000
+    });
+
+    try {
+      const connectPromise = client.connect();
+      const conn = await server.nextConnection();
+      const login = await conn.readClientEnvelope();
+      expect(clientBody(login, "login").login.protocolVersion).toBe("client-v1alpha5");
+      await conn.sendServerEnvelope({
+        body: {
+          oneofKind: "error",
+          error: {
+            code: "unsupported_protocol_version",
+            message: 'unsupported client protocol version: got="client-v1alpha4" want="client-v1alpha5"',
+            requestId: "0"
+          }
+        }
+      });
+
+      await expect(connectPromise).rejects.toMatchObject({
+        constructor: ServerError,
+        code: "unsupported_protocol_version",
+        requestId: "0"
+      });
+      await delay(100);
+      expect(handler.logins).toHaveLength(0);
+      expect(client.sessionRef).toBeUndefined();
+      expect(server.connectionCount).toBe(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it.each(["", "client-v1alpha4"])(
+    "rejects login response protocol version %j before publishing login state",
+    async (protocolVersion) => {
+      const server = await TestServer.start();
+      const handler = new RecordingHandler();
+      const client = new Client({
+        baseUrl: server.baseUrl(),
+        credentials: {
+          nodeId: "4096",
+          userId: "1025",
+          password: plainPasswordSync("alice-password")
+        },
+        handler,
+        reconnect: true,
+        initialReconnectDelayMs: 10,
+        maxReconnectDelayMs: 20,
+        requestTimeoutMs: 200,
+        pingIntervalMs: 60_000
+      });
+
+      try {
+        const connectPromise = client.connect();
+        const conn = await server.nextConnection();
+        const login = await conn.readClientEnvelope();
+        expect(clientBody(login, "login").login.protocolVersion).toBe("client-v1alpha5");
+        await conn.sendServerEnvelope(loginResponseEnvelope("session-alice", protocolVersion));
+
+        await expect(connectPromise).rejects.toBeInstanceOf(ProtocolError);
+        await delay(100);
+        expect(handler.logins).toHaveLength(0);
+        expect(client.sessionRef).toBeUndefined();
+        expect(server.connectionCount).toBe(1);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    }
+  );
+
   it("reconnects with seen_messages from the cursor store", async () => {
     const server = await TestServer.start();
     const store = new RecordingStore();
@@ -305,6 +394,7 @@ describe("Client", () => {
       const first = await withTimeout(server.nextConnection(), "first connection");
       const firstLogin = await withTimeout(first.readClientEnvelope(), "first login");
       expect(clientBody(firstLogin, "login").login.seenMessages).toEqual([]);
+      expect(clientBody(firstLogin, "login").login.protocolVersion).toBe("client-v1alpha5");
       await first.sendServerEnvelope(loginResponseEnvelope());
       await withTimeout(connectPromise, "initial connect");
 
@@ -335,6 +425,7 @@ describe("Client", () => {
       const second = await withTimeout(server.nextConnection(), "second connection");
       const secondLogin = await withTimeout(second.readClientEnvelope(), "second login");
       expect(clientBody(secondLogin, "login").login.seenMessages).toEqual([{ nodeId: "4096", seq: "11" }]);
+      expect(clientBody(secondLogin, "login").login.protocolVersion).toBe("client-v1alpha5");
       await second.sendServerEnvelope(loginResponseEnvelope());
     } finally {
       await withTimeout(client.close(), "client close", 1_000);
@@ -1408,13 +1499,16 @@ class TestConnection {
   }
 }
 
-function loginResponseEnvelope(sessionId = "session-alice"): proto.ServerEnvelope {
+function loginResponseEnvelope(
+  sessionId = "session-alice",
+  protocolVersion = "client-v1alpha5"
+): proto.ServerEnvelope {
   return {
     body: {
       oneofKind: "loginResponse",
       loginResponse: {
         user: userRecord("alice"),
-        protocolVersion: "client-v1alpha1",
+        protocolVersion,
         sessionRef: sessionRefRecord(sessionId)
       }
     }

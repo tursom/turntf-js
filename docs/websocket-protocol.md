@@ -9,7 +9,7 @@
 - **传输层**：WebSocket（`ws` 库）
 - **序列化**：Protocol Buffers（proto3）
 - **包名**：`notifier.client.v1`
-- **协议版本**：`client-v1alpha1`
+- **协议版本**：`client-v1alpha5`
 - **帧格式**：二进制帧（`opcode = 2`），文本帧被视为协议错误
 
 ## 2. Envelope 结构
@@ -108,6 +108,11 @@ message ServerEnvelope {
 | `password` | `string` | bcrypt 哈希后的密码值 |
 | `seen_messages` | `repeated MessageCursor` | 已确认落盘的消息游标列表 |
 | `transient_only` | `bool` | 是否仅接受瞬时包（跳过持久消息补发和推送） |
+| `protocol_version` | `string` | 必须为 SDK 内部固定值 `client-v1alpha5` |
+
+协议版本不提供配置项。初连和每次自动重连都必须重新声明
+`client-v1alpha5`。该版本是一次新的 wire epoch：历史上已经被复用的 oneof tag
+无法再补做 `reserved`，因此不能通过字段级兼容推断旧客户端可以安全通信。
 
 `UserRef` 结构：
 
@@ -156,6 +161,11 @@ message Error {
 
 常见错误 code：
 - `unauthorized`：认证失败，SDK 会停止重连
+- `unsupported_protocol_version`：版本缺失或不匹配，SDK 保留为 `ServerError` 并停止重连
+
+成功响应也必须满足 `protocol_version == "client-v1alpha5"`。空值或其他版本会被
+转换为 `ProtocolError`；SDK 会先关闭当前连接并停止重连，不会设置 session、
+进入已连接状态或调用 `onLogin`。
 - `invalid_request`：请求格式问题，在 `realtimeStream` 模式下调用不支持的操作时返回
 
 ## 4. RPC 请求-响应模型
@@ -389,7 +399,7 @@ message Error {
 
 | `requestId` | 含义 | 客户端行为 |
 |---|---|---|
-| `"0"` | 连接级错误 | SD 抛出 `ServerError`，readLoop 退出，触发重连（除非 code=unauthorized） |
+| `"0"` | 连接级错误 | SDK 抛出 `ServerError`；登录阶段的 `unauthorized` 和 `unsupported_protocol_version` 不重连 |
 | 非 `"0"` | 请求级错误 | SDK 通过 `rejectPending(requestId, ServerError)` 精确拒绝对应的 RPC |
 
 ## 10. 帧排序与并发

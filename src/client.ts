@@ -92,6 +92,8 @@ import {
 } from "./validation";
 import { Relay } from "./relay";
 
+const CLIENT_PROTOCOL_VERSION = "client-v1alpha5";
+
 /**
  * 事件处理器接口，定义客户端生命周期事件的回调方法。
  * 所有方法都支持同步和异步两种形式。
@@ -1400,7 +1402,8 @@ export class Client {
         password: passwordWireValue(this.credentials.password),
         seenMessages: seen.map(cursorToProto),
         transientOnly: this.transientOnly,
-        loginName: isLoginNameCredentials(this.credentials) ? normalizeLoginName(this.credentials.loginName) : ""
+        loginName: isLoginNameCredentials(this.credentials) ? normalizeLoginName(this.credentials.loginName) : "",
+        protocolVersion: CLIENT_PROTOCOL_VERSION
       };
       if (!isLoginNameCredentials(this.credentials)) {
         Object.assign(login, {
@@ -1490,14 +1493,23 @@ export class Client {
 
   private expectLogin(env: ProtoServerEnvelope): LoginInfo {
     switch (env.body.oneofKind) {
-      case "loginResponse":
+      case "loginResponse": {
+        const got = env.body.loginResponse.protocolVersion;
+        if (got !== CLIENT_PROTOCOL_VERSION) {
+          this.stopReconnect = true;
+          throw new ProtocolError(
+            `unsupported login response protocol version: got=${JSON.stringify(got)} want=${JSON.stringify(CLIENT_PROTOCOL_VERSION)}`
+          );
+        }
         return {
           user: userFromProto(env.body.loginResponse.user),
-          protocolVersion: env.body.loginResponse.protocolVersion,
+          protocolVersion: got,
           sessionRef: sessionRefFromProto(env.body.loginResponse.sessionRef)
         };
+      }
       case "error": {
-        this.stopReconnect = env.body.error.code === "unauthorized";
+        this.stopReconnect = env.body.error.code === "unauthorized"
+          || env.body.error.code === "unsupported_protocol_version";
         throw new ServerError(env.body.error.code, env.body.error.message, env.body.error.requestId);
       }
       default:
@@ -1777,7 +1789,8 @@ export class Client {
     if (this.closed || this.stopReconnect || !this.reconnectEnabled) {
       return false;
     }
-    if (error instanceof ServerError && error.unauthorized()) {
+    if (error instanceof ServerError
+      && (error.unauthorized() || error.code === "unsupported_protocol_version")) {
       return false;
     }
     return !(error instanceof ClosedError);

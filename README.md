@@ -272,6 +272,11 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 
 `NopHandler` 提供上述接口的空实现，继承并重写需要的回调方法即可。
 
+WebSocket 初连和每次自动重连都会由 SDK 内部固定发送协议版本
+`client-v1alpha5`，不提供业务配置项。SDK 只有在服务端成功响应确认相同版本后，
+才会设置 `sessionRef`、进入已连接状态并调用 `onLogin`。服务端返回
+`unsupported_protocol_version`，或成功响应版本为空/不匹配，都会终止登录并停止重连。
+
 ### 密码处理
 
 | 函数 | 说明 |
@@ -291,7 +296,7 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 | `NotConnectedError` | 客户端未连接时抛出 |
 | `DisconnectedError` | WebSocket 连接意外断开时抛出 |
 | `ServerError` | 服务器返回错误响应时抛出（含 `code`、`requestId`） |
-| `ProtocolError` | 协议解析错误时抛出 |
+| `ProtocolError` | 协议解析错误或登录成功响应版本不匹配时抛出 |
 | `ConnectionError` | 网络连接错误时抛出（含 `op`、`cause`） |
 
 ### `Proto` 访问

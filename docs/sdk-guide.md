@@ -272,9 +272,13 @@ SDK 对持久消息的处理顺序是固定的：
 - 断线后使用指数退避，从 `initialReconnectDelayMs` 开始，直到 `maxReconnectDelayMs`
 - 每次重连前重新调用 `cursorStore.loadSeenMessages()`
 - 重新登录时，把这些游标写入 `LoginRequest.seen_messages`
-- 如果登录失败返回 `ServerError` 且 `code === "unauthorized"`，SDK 会停止重连
+- 初连和重连都在 `LoginRequest.protocol_version` 中发送固定的 `client-v1alpha5`
+- 服务端返回 `unauthorized` 或 `unsupported_protocol_version` 时保留为 `ServerError` 并停止重连
+- 成功响应版本为空或不是 `client-v1alpha5` 时抛出 `ProtocolError` 并停止重连
 
 断线后的 pending RPC 会统一失败为 `DisconnectedError`，不会被“带到下一条连接”继续等待。
+协议版本不提供配置项；只有版本校验通过后，SDK 才设置 session、连接状态并调用
+`handler.onLogin(info)`。
 
 ### `AckMessage` 的真实边界
 
