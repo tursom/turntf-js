@@ -67,6 +67,13 @@ import {
   ScanUserMetadataRequest,
   RequestOptions,
   SendPacketOptions,
+  SendMessageOptions,
+  TraceOptions,
+  StreamFrameInput,
+  StreamFrameRequest,
+  StreamFramePushed,
+  StreamFrameResult,
+  StreamFrameKind,
   SendMessageInput,
   SendPacketInput,
 
@@ -99,7 +106,7 @@ import {
 
 ### `Client`
 
-WebSocket 长连接客户端。
+实时长连接客户端，默认 WebSocket，非空 `unixSocketPath` 选择 Node 原生 UDS。
 
 #### 构造函数
 
@@ -112,6 +119,8 @@ new Client(options: ClientOptions)
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `baseUrl` | `string` | 必填 | 服务端地址，自动处理协议转换 |
+| `unixSocketPath` | `string` | 未启用 | 非空路径选用原生 UDS；路径原样传给 `node:net`，相对路径以进程工作目录为准 |
+| `unixMaxFrameBytes` | `number` | `1048576` | UDS 双向 payload 上限，整数 `1..8388608`；未启用时不校验 |
 | `credentials` | `Credentials` | 必填 | `{ nodeId, userId, password }` 或 `{ loginName, password }`，二选一 |
 | `cursorStore` | `CursorStore` | `MemoryCursorStore` | 消息游标持久化存储 |
 | `handler` | `Handler` | `NopHandler` | 回调接收器 |
@@ -123,7 +132,12 @@ new Client(options: ClientOptions)
 | `requestTimeoutMs` | `number` | `10000` | 默认 RPC 超时（毫秒） |
 | `ackMessages` | `boolean` | `true` | 是否自动 Ack |
 | `transientOnly` | `boolean` | `false` | 仅需瞬时包 |
-| `realtimeStream` | `boolean` | `false` | 使用实时流路径 |
+| `realtimeStream` | `boolean` | `false` | WS 使用实时流路径；UDS 使用 mode 2，默认 mode 1 |
+
+UDS 的 `connect()`、重连、RPC、持久化和 ack 复用现有会话流程。
+`baseUrl` 仍然必填；`http`、`login()` / `loginWithPassword()` 继续通过 HTTP 请求该地址。
+没有 HTTP-over-UDS 或 WebSocket 回退。取消尚未登录的 `connect()` 会终止当前运行周期并关闭连接，
+之后可显式重新 `connect()`；并发 `connect()` 共用该周期。细节见 [原生 UDS](unix-socket-transport.md)。
 
 #### 属性
 
@@ -151,10 +165,12 @@ ping(options?: RequestOptions): Promise<void>
 **消息**
 
 ```ts
-sendMessage(target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message>
-postMessage(target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message>
+sendMessage(target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message>
+postMessage(target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message>
 sendPacket(target: UserRef, body: Uint8Array, deliveryMode: DeliveryMode, options?: SendPacketOptions): Promise<RelayAccepted>
 postPacket(target: UserRef, body: Uint8Array, deliveryMode: DeliveryMode, options?: SendPacketOptions): Promise<RelayAccepted>
+sendStreamFrame(frame: StreamFrameInput, options?: RequestOptions): Promise<void>
+sendStreamFrameTracked(frame: StreamFrameInput, options?: RequestOptions): Promise<StreamFrameResult>
 ```
 
 **用户管理**
@@ -162,7 +178,7 @@ postPacket(target: UserRef, body: Uint8Array, deliveryMode: DeliveryMode, option
 ```ts
 createUser(request: CreateUserRequest, options?: RequestOptions): Promise<User>
 createChannel(request: Omit<CreateUserRequest, "role"> & Partial<Pick<CreateUserRequest, "role">>, options?: RequestOptions): Promise<User>
-getUser(target: UserRef, options?: RequestOptions): Promise<User>
+getUser(target?: UserRef, options?: RequestOptions): Promise<User>
 listUsers(request?: ListUsersRequest, options?: RequestOptions): Promise<User[]>
 updateUser(target: UserRef, request: UpdateUserRequest, options?: RequestOptions): Promise<User>
 deleteUser(target: UserRef, options?: RequestOptions): Promise<DeleteUserResult>
@@ -171,7 +187,7 @@ deleteUser(target: UserRef, options?: RequestOptions): Promise<DeleteUserResult>
 **消息查询**
 
 ```ts
-listMessages(target: UserRef, limit?: number, options?: RequestOptions): Promise<Message[]>
+listMessages(target?: UserRef, limit?: number, options?: RequestOptions): Promise<Message[]>
 listEvents(after?: string, limit?: number, options?: RequestOptions): Promise<Event[]>
 ```
 
@@ -198,25 +214,25 @@ metrics(options?: RequestOptions): Promise<string>
 **用户元数据**
 
 ```ts
-getUserMetadata(owner: UserRef, key: string, options?: RequestOptions): Promise<UserMetadata>
-upsertUserMetadata(owner: UserRef, key: string, request: UpsertUserMetadataRequest, options?: RequestOptions): Promise<UserMetadata>
-deleteUserMetadata(owner: UserRef, key: string, options?: RequestOptions): Promise<UserMetadata>
-scanUserMetadata(owner: UserRef, request?: ScanUserMetadataRequest, options?: RequestOptions): Promise<UserMetadataScanResult>
+getUserMetadata(owner: UserRef | undefined, key: string, options?: RequestOptions): Promise<UserMetadata>
+upsertUserMetadata(owner: UserRef | undefined, key: string, request: UpsertUserMetadataRequest, options?: RequestOptions): Promise<UserMetadata>
+deleteUserMetadata(owner: UserRef | undefined, key: string, options?: RequestOptions): Promise<UserMetadata>
+scanUserMetadata(owner?: UserRef, request?: ScanUserMetadataRequest, options?: RequestOptions): Promise<UserMetadataScanResult>
 ```
 
 **附件（黑名单 / 订阅）**
 
 ```ts
-upsertAttachment(owner: UserRef, subject: UserRef, attachmentType: AttachmentType, configJson?: Uint8Array, options?: RequestOptions): Promise<Attachment>
-deleteAttachment(owner: UserRef, subject: UserRef, attachmentType: AttachmentType, options?: RequestOptions): Promise<Attachment>
-listAttachments(owner: UserRef, attachmentType?: AttachmentType, options?: RequestOptions): Promise<Attachment[]>
-subscribeChannel(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription>
-createSubscription(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription>
-unsubscribeChannel(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription>
-listSubscriptions(subscriber: UserRef, options?: RequestOptions): Promise<Subscription[]>
-blockUser(owner: UserRef, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry>
-unblockUser(owner: UserRef, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry>
-listBlockedUsers(owner: UserRef, options?: RequestOptions): Promise<BlacklistEntry[]>
+upsertAttachment(owner: UserRef | undefined, subject: UserRef, attachmentType: AttachmentType, configJson?: Uint8Array, options?: RequestOptions): Promise<Attachment>
+deleteAttachment(owner: UserRef | undefined, subject: UserRef, attachmentType: AttachmentType, options?: RequestOptions): Promise<Attachment>
+listAttachments(owner?: UserRef, attachmentType?: AttachmentType, options?: RequestOptions): Promise<Attachment[]>
+subscribeChannel(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription>
+createSubscription(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription>
+unsubscribeChannel(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription>
+listSubscriptions(subscriber?: UserRef, options?: RequestOptions): Promise<Subscription[]>
+blockUser(owner: UserRef | undefined, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry>
+unblockUser(owner: UserRef | undefined, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry>
+listBlockedUsers(owner?: UserRef, options?: RequestOptions): Promise<BlacklistEntry[]>
 ```
 
 ---
@@ -259,9 +275,13 @@ createSubscription(token: string, user: UserRef, channel: UserRef, options?: Req
 listUsers(token: string, request?: ListUsersRequest, options?: RequestOptions): Promise<User[]>
 
 listMessages(token: string, target: UserRef, limit?: number, options?: RequestOptions): Promise<Message[]>
-postMessage(token: string, target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message>
+postMessage(token: string, target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message>
 
-postPacket(token: string, targetNodeId: string, relayTarget: UserRef, body: Uint8Array, mode: DeliveryMode, options?: RequestOptions): Promise<void>
+postPacket(token: string, targetNodeId: string, relayTarget: UserRef, body: Uint8Array, mode: DeliveryMode, options?: TraceOptions): Promise<void>
+postPacketWithResult(token: string, targetNodeId: string, relayTarget: UserRef, body: Uint8Array, mode: DeliveryMode, options?: TraceOptions): Promise<RelayAccepted>
+listEvents(token: string, after?: string, limit?: number, options?: RequestOptions): Promise<Event[]>
+operationsStatus(token: string, options?: RequestOptions): Promise<OperationsStatus>
+metrics(token: string, options?: RequestOptions): Promise<string>
 
 listClusterNodes(token: string, options?: RequestOptions): Promise<ClusterNode[]>
 listNodeLoggedInUsers(token: string, nodeId: string, options?: RequestOptions): Promise<LoggedInUser[]>
@@ -276,10 +296,10 @@ deleteUserMetadata(token: string, owner: UserRef, key: string, options?: Request
 scanUserMetadata(token: string, owner: UserRef, request?: ScanUserMetadataRequest, options?: RequestOptions): Promise<UserMetadataScanResult>
 ```
 
+专用 Stream 模型及当前用户选择器的使用边界见 [实时功能](realtime-features.md)。
 HTTPClient 不提供的方法（需使用 `Client`）：
 - `resolveUserSessions()`
-- `operationsStatus()`
-- `metrics()`
+- `sendStreamFrame()` / `sendStreamFrameTracked()`
 - 按 `targetSession` 定向的瞬时包发送
 
 ---
@@ -291,6 +311,7 @@ interface Handler {
   onLogin(info: LoginInfo): void | Promise<void>;
   onMessage(message: Message): void | Promise<void>;
   onPacket(packet: Packet): void | Promise<void>;
+  onStreamFrame?(frame: StreamFramePushed): void | Promise<void>;
   onError(error: unknown): void | Promise<void>;
   onDisconnect(error: unknown): void | Promise<void>;
 }
@@ -339,6 +360,7 @@ interface SessionRef {
 }
 
 interface MessageCursor {
+  recipient?: UserRef; // 旧游标省略时，服务端按当前用户收件箱解释
   nodeId: string;   // 十进制字符串
   seq: string;      // 十进制字符串
 }
@@ -361,7 +383,15 @@ interface RequestOptions {
   timeoutMs?: number;
 }
 
-interface SendPacketOptions extends RequestOptions {
+interface TraceOptions extends RequestOptions {
+  traceRequested?: boolean;
+}
+
+interface SendMessageOptions extends TraceOptions {
+  syncMode?: "force_sync" | "no_sync";
+}
+
+interface SendPacketOptions extends TraceOptions {
   targetSession?: SessionRef;
 }
 ```
@@ -412,6 +442,8 @@ interface LoginInfo {
   user: User;
   protocolVersion: string;
   sessionRef: SessionRef;
+  reconnectToken?: string;
+  reconnectTokenExpiresAtUnix?: string; // Unix 秒，完整 int64 字符串
 }
 ```
 
@@ -423,6 +455,7 @@ interface LoginInfo {
 
 ```ts
 interface Message {
+  traceId?: string;
   recipient: UserRef;
   nodeId: string;          // 十进制字符串
   seq: string;             // 十进制字符串
@@ -443,12 +476,41 @@ interface Packet {
 }
 
 interface RelayAccepted {
+  traceId?: string;
   packetId: string;             // 十进制字符串
   sourceNodeId: string;         // 十进制字符串
   targetNodeId: string;         // 十进制字符串
   recipient: UserRef;
   deliveryMode: DeliveryMode;
   targetSession?: SessionRef;
+}
+
+const StreamFrameKind = {
+  Open: 1, OpenAck: 2, Resume: 3, Data: 4, Ack: 5, Close: 6
+} as const;
+type StreamFrameKind = (typeof StreamFrameKind)[keyof typeof StreamFrameKind];
+
+interface StreamFrameFields {
+  streamId: Uint8Array; // 恰好 16 字节
+  kind: StreamFrameKind;
+  epoch: string;       // uint64 十进制字符串
+  offset: string;      // uint64 十进制字符串
+  window: string;      // uint64 十进制字符串
+  payload: Uint8Array;
+}
+interface StreamFrameRequest extends StreamFrameFields {
+  requestId: string;
+  target: UserRef;
+  targetSession: SessionRef;
+}
+type StreamFrameInput = Omit<StreamFrameRequest, "requestId">;
+interface StreamFramePushed extends StreamFrameFields {
+  sender: UserRef;
+  recipient: UserRef;
+  sourceSession: SessionRef;
+}
+interface StreamFrameResult {
+  requestId: string;
 }
 
 interface SendMessageInput {
@@ -591,6 +653,7 @@ interface OperationsStatus {
   writeGateReady: boolean;
   conflictTotal: string;          // 十进制字符串
   messageTrim: MessageTrimStatus;
+  eventLogTrim?: MessageTrimStatus;
   projection: ProjectionStatus;
   peers: PeerStatus[];
 }
@@ -760,6 +823,9 @@ proto.SendMessageRequest;    // MessageType<SendMessageRequest>
 proto.SendMessageResponse;   // MessageType<SendMessageResponse>
 proto.MessagePushed;         // MessageType<MessagePushed>
 proto.PacketPushed;          // MessageType<PacketPushed>
+proto.StreamFrameRequest;    // MessageType<StreamFrameRequest>
+proto.StreamFramePushed;     // MessageType<StreamFramePushed>
+proto.StreamFrameResult;     // MessageType<StreamFrameResult>
 proto.AckMessage;            // MessageType<AckMessage>
 proto.Ping;                  // MessageType<Ping>
 proto.Pong;                  // MessageType<Pong>

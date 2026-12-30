@@ -40,14 +40,14 @@
 
 - `HTTPClient` 目前不是服务端 HTTP API 的“全量镜像”。
 - `login()` / `loginWithPassword()` 同时支持旧 `nodeId + userId + password` 和新 `login_name + password`。
-- `resolveUserSessions()`、`operationsStatus()`、`metrics()`、按 `targetSession` 定向的瞬时包发送，不在 `HTTPClient` 上。
+- `resolveUserSessions()`、专用 Stream、按 `targetSession` 定向的瞬时包发送使用 `Client`；HTTPClient 也提供事件查询、运行状态与 metrics。
 - `HTTPClientOptions.fetch` 只影响 HTTP 请求，适合测试注入或自定义代理。
 
 ### `Client`
 
 `Client` 是 WS-first 的高级入口，负责：
 
-- WebSocket 连接建立与首帧密码登录
+- WebSocket / 原生 UDS 连接建立，初连密码登录与短期 token 重连
 - `MessagePushed` / `PacketPushed` 回调分发
 - `CursorStore` 驱动的持久消息恢复
 - 可选 `AckMessage`
@@ -56,6 +56,7 @@
 - 请求级 WS RPC
 - `listUsers()` 可通讯用户查询
 - `resolveUserSessions()` 与按会话定向 `sendPacket()`
+- 专用 `sendStreamFrame()` / `sendStreamFrameTracked()` 与可选 `onStreamFrame` 回调
 
 `Client` 同时还内置了一个 `client.http: HTTPClient`，用于：
 
@@ -208,11 +209,12 @@ await client.close();
 
 ### `Handler` 回调语义
 
-`Handler` 接口有五个回调：
+`Handler` 保留原有五个回调，并新增可选 Stream 回调：
 
 - `onLogin(info)`：登录成功后调用，此时 `client.sessionRef` 已经可读。
 - `onMessage(message)`：持久消息完成本地持久化后调用。
 - `onPacket(packet)`：收到瞬时包时调用。
+- `onStreamFrame?(frame)`：专用 Stream；异步回调不阻塞 reader，可等待 tracked 回复。
 - `onError(error)`：用于报告请求级错误、重连前错误、ack/ping 过程中的异常等。
 - `onDisconnect(error)`：当前已建立连接被读循环判定结束后调用。
 
@@ -237,12 +239,12 @@ interface CursorStore {
 
 - `saveMessage()` 写消息表
 - `saveCursor()` 写游标表
-- `loadSeenMessages()` 从游标表加载已经确认落盘的 `(nodeId, seq)` 集合
+- `loadSeenMessages()` 从游标表加载已经确认落盘的 `(recipient, nodeId, seq)` 集合
 
 SDK 对持久消息的处理顺序是固定的：
 
 1. `saveMessage(message)`
-2. `saveCursor({ nodeId, seq })`
+2. `saveCursor({ recipient, nodeId, seq })`
 3. 如果 `ackMessages = true`，发送 `AckMessage`
 4. `handler.onMessage(message)`
 
@@ -262,6 +264,7 @@ SDK 对持久消息的处理顺序是固定的：
 - 需要跨进程、跨重启恢复的在线客户端
 
 它还会对 `loadSeenMessages()` 返回值做拷贝，避免调用方篡改内部状态。
+recipient 参与内存唯一键并深拷贝；旧游标可以缺 recipient，服务端按当前登录用户收件箱解释。
 
 ## 8. 自动重连、`transientOnly` 与消息可靠性
 
@@ -271,10 +274,14 @@ SDK 对持久消息的处理顺序是固定的：
 
 - 断线后使用指数退避，从 `initialReconnectDelayMs` 开始，直到 `maxReconnectDelayMs`
 - 每次重连前重新调用 `cursorStore.loadSeenMessages()`
+- 优先使用内存中尚未过期的 reconnect token，成功登录后轮换，过期使用密码；HTTP Bearer 独立
 - 重新登录时，把这些游标写入 `LoginRequest.seen_messages`
 - 初连和重连都在 `LoginRequest.protocol_version` 中发送固定的 `client-v1alpha5`
 - 服务端返回 `unauthorized` 或 `unsupported_protocol_version` 时保留为 `ServerError` 并停止重连
 - 成功响应版本为空或不是 `client-v1alpha5` 时抛出 `ProtocolError` 并停止重连
+
+token unauthorized 会清除缓存，SDK 停止自动重试；调用方显式 `connect()` 才重新密码登录。
+专用 Stream、trace 与当前用户选择器的示例见 [实时功能](realtime-features.md)。
 
 断线后的 pending RPC 会统一失败为 `DisconnectedError`，不会被“带到下一条连接”继续等待。
 协议版本不提供配置项；只有版本校验通过后，SDK 才设置 session、连接状态并调用
@@ -337,6 +344,7 @@ SDK 对持久消息的处理顺序是固定的：
 结合当前服务端实现，这条实时流入口更适合“在线会话发现 + 瞬时包”场景：
 
 - 允许 `sendPacket()` / transient `sendMessage`
+- 允许专用 `sendStreamFrame()` / `sendStreamFrameTracked()`
 - 允许 `resolveUserSessions()`
 - 允许 `listClusterNodes()`、`listNodeLoggedInUsers()`、`ping()`
 - 不允许持久消息发送与大部分管理/查询 RPC；服务端会返回 `invalid_request`
@@ -450,9 +458,9 @@ if (session) {
 所有 `RequestOptions.timeoutMs` 都只是“本地等待超时”，不是服务端取消：
 
 - 对 RPC 而言，超时后当前 Promise 会失败；如果服务端稍后才回包，SDK 会因为 pending 已清理而直接忽略那份晚到响应
-- 对 `connect()` 而言，超时只会让这次 `await connect()` 失败，但后台 run loop 仍可能继续重连并最终连上
+- 对尚未登录的 `connect()` 而言，超时/取消会关闭连接并终止本次 run loop，之后可显式重新 connect
 
-如果你在 `connect({ timeoutMs })` 超时后决定彻底放弃，记得再调用一次 `await client.close()`。
+决定永久关闭客户端时调用 `await client.close()`；取消一个并发建连会终止共用的运行周期。
 
 ## 11. Proto 访问方式
 

@@ -1,9 +1,31 @@
 import { describe, expect, it } from "vitest";
 
-import { HTTPClient, plainPasswordSync } from "../src/index";
+import { DeliveryMode, HTTPClient, plainPasswordSync } from "../src/index";
 import type { UserRef } from "../src/types";
 
 describe("HTTPClient", () => {
+  it("发送 trace 可选、返回轨迹 ID，旧 postPacket 保持 void，uint64 受理 ID 完整", async () => {
+    const target = { nodeId: "4096", userId: "1025" };
+    const bodies: Record<string, unknown>[] = [];
+    const client = new HTTPClient("http://turntf.test", { fetch: async (_url, init) => {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer http-only");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>; bodies.push(body);
+      if (body.delivery_kind === "transient") return new Response(
+        '{"packet_id":18446744073709551615,"source_node_id":4096,"target_node_id":4096,"recipient":{"node_id":4096,"user_id":1025},"delivery_mode":"best_effort","trace_id":"transient-trace"}',
+        { status: 202 });
+      return Response.json({ node_id: "4096", seq: "1", recipient: { node_id: "4096", user_id: "1025" },
+        body: "AQ==", ...(body.trace_requested ? { trace_id: "persistent-trace" } : {}) }, { status: 201 });
+    } });
+    expect((await client.postMessage("http-only", target, new Uint8Array([1]))).traceId).toBeUndefined();
+    expect(bodies[0]).not.toHaveProperty("trace_requested");
+    expect((await client.postMessage("http-only", target, new Uint8Array([1]), { traceRequested: true })).traceId).toBe("persistent-trace");
+    expect(bodies[1]?.trace_requested).toBe(true);
+    expect(await client.postPacketWithResult("http-only", "4096", target, new Uint8Array([1]), DeliveryMode.BestEffort,
+      { traceRequested: true })).toMatchObject({ packetId: "18446744073709551615", traceId: "transient-trace", recipient: target });
+    expect(bodies[2]?.trace_requested).toBe(true);
+    expect(await client.postPacket("http-only", "4096", target, new Uint8Array([1]), DeliveryMode.BestEffort)).toBeUndefined();
+    expect(bodies[3]).not.toHaveProperty("trace_requested");
+  });
   it("encodes metadata bodies as base64 and decodes scan responses", async () => {
     const owner: UserRef = { nodeId: "4096", userId: "1025" };
     const key = "prefs.theme";

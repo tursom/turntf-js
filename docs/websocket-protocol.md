@@ -1,6 +1,7 @@
 # WebSocket 协议详情
 
 本文档说明 `turntf-js` SDK 使用的 WebSocket + Protobuf 协议细节，包括帧格式、Envelope 结构、RPC 语义和会话管理。
+原生 UDS 承载相同 Envelope，传输边界见 [UDS](unix-socket-transport.md)；模型与示例见 [实时功能](realtime-features.md)。
 
 ## 1. 协议概览
 
@@ -44,6 +45,7 @@ message ClientEnvelope {
     DeleteUserMetadataRequest delete_user_metadata = 21;
     ScanUserMetadataRequest scan_user_metadata = 22;
     ListUsersRequest list_users = 23;
+    StreamFrameRequest stream_frame = 26;
   }
 }
 ```
@@ -78,6 +80,8 @@ message ServerEnvelope {
     DeleteUserMetadataResponse delete_user_metadata_response = 23;
     ScanUserMetadataResponse scan_user_metadata_response = 24;
     ListUsersResponse list_users_response = 25;
+    StreamFramePushed stream_frame = 26;
+    StreamFrameResult stream_frame_result = 27;
   }
 }
 ```
@@ -105,7 +109,9 @@ message ServerEnvelope {
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `user` | `UserRef` | 登录用户标识（nodeId + userId） |
-| `password` | `string` | bcrypt 哈希后的密码值 |
+| `login_name` | `string` | 登录名，与 user 恰好提供一个 |
+| `password` | `string` | 初连或 token 过期后使用的密码值 |
+| `reconnect_token` | `string` | 未过期时优先使用，SDK 不同时发送密码 |
 | `seen_messages` | `repeated MessageCursor` | 已确认落盘的消息游标列表 |
 | `transient_only` | `bool` | 是否仅接受瞬时包（跳过持久消息补发和推送） |
 | `protocol_version` | `string` | 必须为 SDK 内部固定值 `client-v1alpha5` |
@@ -129,6 +135,7 @@ message UserRef {
 message MessageCursor {
   int64 node_id = 1;
   int64 seq = 2;
+  UserRef recipient = 3;
 }
 ```
 
@@ -141,6 +148,8 @@ message LoginResponse {
   User user = 1;
   string protocol_version = 2;
   SessionRef session_ref = 3;
+  string reconnect_token = 4;
+  int64 reconnect_token_expires_at_unix = 5;
 }
 
 message SessionRef {
@@ -160,7 +169,7 @@ message Error {
 ```
 
 常见错误 code：
-- `unauthorized`：认证失败，SDK 会停止重连
+- `unauthorized`：认证失败，SDK 清除 reconnect token 并停止重连；需显式 `connect()` 才再次密码登录
 - `unsupported_protocol_version`：版本缺失或不匹配，SDK 保留为 `ServerError` 并停止重连
 
 成功响应也必须满足 `protocol_version == "client-v1alpha5"`。空值或其他版本会被
@@ -185,6 +194,8 @@ message Error {
 |---|---|---|
 | 发送持久消息 | `SendMessageRequest(delivery_kind=PERSISTENT)` | `SendMessageResponse.body.message` |
 | 发送瞬时包 | `SendMessageRequest(delivery_kind=TRANSIENT)` | `SendMessageResponse.body.transient_accepted` |
+| 专用 Stream（非零 ID） | `StreamFrameRequest` | `StreamFrameResult` |
+| 专用 Stream（ID=0） | `StreamFrameRequest` | 无成功响应，仅本地写成功 |
 | Ack | `AckMessage` | 无响应（fire-and-forget） |
 | Ping | `Ping` | `Pong` |
 | CreateUser | `CreateUserRequest` | `CreateUserResponse` |
@@ -233,6 +244,7 @@ message SendMessageRequest {
   ClientDeliveryMode delivery_mode = 5;
   ClientMessageSyncMode sync_mode = 6;
   SessionRef target_session = 7;
+  bool trace_requested = 8;
 }
 
 enum ClientDeliveryKind {
@@ -250,8 +262,9 @@ enum ClientDeliveryMode {
 
 - `delivery_kind = PERSISTENT` 时，消息持久化存储，`sendMessage()` 使用此模式
 - `delivery_kind = TRANSIENT` 时，消息不持久化，`sendPacket()` 使用此模式
-- `delivery_mode` 仅在 `TRANSIENT` 时有意义，`PERSISTENT` 时忽略
+- `delivery_mode` 只允许用于 `TRANSIENT`，`sync_mode` 只允许用于持久消息
 - `target_session` 可选，指定向用户的特定会话投递瞬时包
+- `trace_requested` 默认关闭；成功 `SendMessageResponse.trace_id` 映射为原返回对象的 `traceId?`。
 
 ### 4.5 推送消息
 
@@ -259,6 +272,7 @@ enum ClientDeliveryMode {
 
 - `MessagePushed`：持久消息推送。客户端需按 `persistAndDispatchMessage` 流程处理
 - `PacketPushed`：瞬时包推送。客户端直接通过 `handler.onPacket` 消费
+- `StreamFramePushed`：专用 Stream，调用可选 `handler.onStreamFrame`，异步回调不阻塞 reader
 
 ## 5. 服务端推送消息
 
@@ -379,6 +393,7 @@ message TransientAccepted {
 结合当前服务端实现，该模式的行为限制：
 
 - 允许：`sendPacket()` / transient `sendMessage`
+- 允许：`sendStreamFrame()` / `sendStreamFrameTracked()`
 - 允许：`resolveUserSessions()`
 - 允许：`ping()` / `listClusterNodes()` / `listNodeLoggedInUsers()`
 - 不允许：`listUsers()`、持久消息发送、大部分管理/查询 RPC（服务端返回 `invalid_request`）
@@ -407,6 +422,12 @@ message Error {
 - SDK 通过 `writeChain` 保证**写入顺序**：所有写入操作串行执行
 - 服务端和 SDK 都通过 `request_id` 匹配请求和响应，因此**响应可以乱序到达**
 - `readLoop` 中收到的每个帧都立即按 `request_id` 路由到对应的 pending Deferred
+
+专用 Stream kind 固定为 Open=1、OpenAck=2、Resume=3、Data=4、Ack=5、Close=6，
+stream ID 为 16 字节，epoch/offset/window/request ID 为完整 uint64 字符串。
+tracked 等待只挂在 pending，不占用 reader 或写队列；超时/取消清 pending，断线失败不重放。
+同流写入顺序沿用串行队列，服务端结果不等于目标端 OpenAck/累计 Ack。
+具体请求/推送模型、Relay 区分和回调并发见 [实时功能](realtime-features.md)。
 
 ## 11. transientOnly 模式
 

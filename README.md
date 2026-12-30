@@ -73,7 +73,7 @@ console.log("cluster nodes:", nodes.length);
 
 ### `Client`
 
-`Client` 是基于 WebSocket 的长连接客户端，支持实时消息消费、自动重连、消息游标去重、会话定向发送等高级特性。
+`Client` 默认使用 WebSocket，也支持 Node 原生 Unix domain socket（UDS）长连接，支持实时消息消费、自动重连、消息游标去重、会话定向发送等高级特性。
 
 ```ts
 import {
@@ -172,6 +172,7 @@ REST API 客户端，所有方法均返回 `Promise`，支持通过 `RequestOpti
 | `createSubscription(token, user, channel)` | 创建用户对频道的订阅关系 |
 | `postMessage(token, target, body)` | 发送持久化消息 |
 | `postPacket(token, targetNodeId, relayTarget, body, mode)` | 发送瞬态数据包 |
+| `postPacketWithResult(token, targetNodeId, relayTarget, body, mode, options?)` | 返回瞬时包受理信息与可选 `traceId` |
 | `listUsers(token, request?)` | 获取当前用户可通讯的活跃用户列表，支持 `name` / `uid` 过滤 |
 | `listMessages(token, target, limit?)` | 获取用户消息列表 |
 | `listClusterNodes(token)` | 获取集群节点列表 |
@@ -189,13 +190,15 @@ REST API 客户端，所有方法均返回 `Promise`，支持通过 `RequestOpti
 
 ### `Client`
 
-WebSocket 长连接客户端，支持自动重连、消息去重、消息持久化与瞬态投递。
+实时长连接客户端，支持 WebSocket / 原生 UDS、自动重连、消息去重、消息持久化与瞬态投递。
 
 **构造选项：**
 
 | 选项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | — | 服务器基础 URL（必填） |
+| `unixSocketPath` | `string` | 未启用 | 非空时选用 Node 原生 UDS；空字符串或省略继续使用 WebSocket |
+| `unixMaxFrameBytes` | `number` | `1048576` | UDS 双向 protobuf payload 上限，整数 `1..8388608`；未启用 UDS 时不校验 |
 | `credentials` | `Credentials` | — | 登录凭据，支持 `{ nodeId, userId, password }` 或 `{ loginName, password }` |
 | `cursorStore` | `CursorStore` | `MemoryCursorStore` | 消息游标存储器，用于重连去重 |
 | `handler` | `Handler` | `NopHandler` | 事件处理器 |
@@ -207,7 +210,7 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 | `requestTimeoutMs` | `number` | `10000` | RPC 请求超时（毫秒） |
 | `ackMessages` | `boolean` | `true` | 是否自动回复消息确认 |
 | `transientOnly` | `boolean` | `false` | 是否仅接收瞬态消息 |
-| `realtimeStream` | `boolean` | `false` | 是否使用实时流模式连接 |
+| `realtimeStream` | `boolean` | `false` | WebSocket 使用 `/ws/realtime`，UDS 使用握手 mode 2；默认 mode 1 |
 
 **属性：**
 
@@ -221,7 +224,7 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 
 | 方法 | 说明 |
 | --- | --- |
-| `connect(options?)` | 建立 WebSocket 连接 |
+| `connect(options?)` | 建立所选实时连接并等待登录成功 |
 | `close()` | 优雅关闭客户端连接，取消所有待处理 RPC 请求 |
 | `ping(options?)` | 发送心跳 ping 请求 |
 | `login(nodeId, userId, password)` / `login(loginName, password)` | 明文密码 HTTP 登录（透传至 `client.http`） |
@@ -230,6 +233,8 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 | `postMessage(target, body, options?)` | `sendMessage` 的别名 |
 | `sendPacket(target, body, deliveryMode, options?)` | 发送瞬态数据包 |
 | `postPacket(target, body, deliveryMode, options?)` | `sendPacket` 的别名 |
+| `sendStreamFrame(frame, options?)` | 专用 Stream 帧，request_id=0，仅等待本地写成功 |
+| `sendStreamFrameTracked(frame, options?)` | 非零 request_id，等待服务端 result/error，断线失败不重放 |
 | `createUser(request, options?)` | 创建用户 |
 | `createChannel(request, options?)` | 创建频道 |
 | `getUser(target, options?)` | 获取用户信息 |
@@ -267,17 +272,43 @@ WebSocket 长连接客户端，支持自动重连、消息去重、消息持久�
 | `onLogin(info)` | `LoginInfo` | 登录成功后的回调 |
 | `onMessage(message)` | `Message` | 收到新的持久化消息 |
 | `onPacket(packet)` | `Packet` | 收到新的瞬态数据包 |
+| `onStreamFrame?(frame)` | `StreamFramePushed` | 可选，收到专用 Stream 帧；异步回调不阻塞 reader |
 | `onError(error)` | `unknown` | 发生错误 |
 | `onDisconnect(error)` | `unknown` | 连接断开 |
 
 `NopHandler` 提供上述接口的空实现，继承并重写需要的回调方法即可。
 
-WebSocket 初连和每次自动重连都会由 SDK 内部固定发送协议版本
+WebSocket / UDS 初连和每次自动重连都会由 SDK 内部固定发送协议版本
 `client-v1alpha5`，不提供业务配置项。SDK 只有在服务端成功响应确认相同版本后，
 才会设置 `sessionRef`、进入已连接状态并调用 `onLogin`。服务端返回
 `unsupported_protocol_version`，或成功响应版本为空/不匹配，都会终止登录并停止重连。
 
-### 密码处理
+### Node 原生 UDS
+
+```ts
+const client = new Client({
+  baseUrl: "http://localhost:8080", // 仍必填；仅 HTTP helper 使用此地址
+  unixSocketPath: "/run/turntf/client.sock",
+  unixMaxFrameBytes: 1_048_576,
+  realtimeStream: false, // false: TNTF v1 mode 1；true: mode 2
+  credentials: { loginName: "alice", password: await plainPassword("password") }
+});
+await client.connect({ timeoutMs: 10_000 });
+await client.ping();
+await client.close();
+```
+
+UDS 直接使用 `node:net` 字节流，发送 8 字节 TNTF 握手及 4 字节大端长度帧，
+不经过 WebSocket / HTTP Upgrade。连接失败按既有重连策略继续尝试同一 socket，
+不会回退 WebSocket。`client.http`、`login()` 和 `loginWithPassword()` 继续请求
+`baseUrl` 对应的 HTTP 服务，不提供 HTTP-over-UDS。
+
+WS 与 UDS 共用短期 reconnect token 缓存：登录成功轮换，过期使用密码；token 被
+`unauthorized` 拒绝会清除缓存并停止自动重试，调用方显式 `connect()` 才重新密码登录。
+HTTP Bearer 独立。两种传输均支持专用 StreamFrame，kind 为 1..6，stream ID 为 16 字节，
+uint64 字段保留完整字符串。详见 [实时功能](docs/realtime-features.md) 与 [UDS 边界](docs/unix-socket-transport.md)。
+
+### 密码辅助函数
 
 | 函数 | 说明 |
 | --- | --- |
@@ -337,7 +368,7 @@ import protoPath from "@tursom/turntf-js/proto/client.proto";
 | 入口 | 认证方式 | 连接形态 | 适合场景 | 主要能力 |
 | --- | --- | --- | --- | --- |
 | `HTTPClient` | HTTP 登录换取 Bearer Token | 无状态请求 | 管理脚本、批处理、简单查询、只走 HTTP 的后端任务 | 登录、创建用户、附件/黑名单管理、列消息、发持久消息、发瞬时包、在线节点查询、用户元数据管理 |
-| `Client` | WebSocket 首帧用密码登录 | 长连接 | 在线消息消费、自动重连、消息游标、瞬时包、会话定向发送 | `MessagePushed` / `PacketPushed`、自动 ack、`CursorStore`、WS RPC、`resolveUserSessions()`、`sessionRef`、`operationsStatus()`、`metrics()` |
+| `Client` | WS/UDS 首帧密码或短期重连 token | 长连接 | 在线消息消费、自动重连、消息游标、瞬时包、专用 Stream | `MessagePushed` / `PacketPushed` / `StreamFramePushed`、自动 ack、`CursorStore`、RPC、会话发现与运维 |
 
 几个容易混淆的点：
 
@@ -345,7 +376,7 @@ import protoPath from "@tursom/turntf-js/proto/client.proto";
 - `HTTPClient.login()` / `loginWithPassword()` 同时支持旧 `nodeId + userId + password` 和新 `loginName + password` 两种登录方式。
 - `ClientOptions.credentials` 也支持两种选择器：`{ nodeId, userId, password }` 或 `{ loginName, password }`。
 - `Client.login()` / `Client.loginWithPassword()` 只是透传到内部 `HTTPClient`，用于获取 HTTP Token；真正的 WebSocket 登录发生在 `connect()` 里。
-- 当前 SDK 里，`resolveUserSessions()`、`listEvents()`、`operationsStatus()`、`metrics()` 与按会话定向的 `sendPacket(..., { targetSession })` 只在 `Client` 上提供。
+- `resolveUserSessions()`、专用 Stream 与按会话定向的 `sendPacket(..., { targetSession })` 使用 `Client`；HTTPClient 同样提供 `listEvents()`、`operationsStatus()` 和 `metrics()`。
 
 ## 关键行为摘要
 
@@ -355,6 +386,9 @@ import protoPath from "@tursom/turntf-js/proto/client.proto";
 - `sessionRef` 会同时出现在 `handler.onLogin(info).sessionRef` 和 `client.sessionRef`；断线后会被清空。
 - `listUsers()` 返回的是当前用户“可通讯”的活跃用户集合；普通用户查看他人时，`loginName` 可能是空字符串。
 - `listUsers({ uid: { nodeId: "0", userId: "0" } })` 在 WebSocket 协议里等价于省略 `uid`；HTTP 侧会直接省略 `uid` 查询参数。
+- 游标唯一键是 `(recipient, nodeId, seq)`；旧游标可缺 recipient，服务端按当前用户解释。自定义 CursorStore 应保留收件箱字段。
+- 消息/瞬时包发送支持可选 `traceRequested`，原返回对象中可读取 `traceId?`；HTTP `postPacket` 保持 void，使用 `postPacketWithResult` 读取轨迹。
+- `getUser()`、`listMessages()` 及 metadata/订阅/黑名单的指定自作用方法支持当前用户选择器；位置参数用 `undefined` 表示省略，频道管理/写权限关系仍需明确 owner。
 
 ## 文档导航
 
@@ -362,4 +396,6 @@ import protoPath from "@tursom/turntf-js/proto/client.proto";
 - [API 参考文档](docs/api-reference.md) — 详细的 API 方法说明与参数列表
 - [客户端连接流程](docs/client-flow.md) — WebSocket 连接、登录、重连与消息消费流程
 - [WebSocket 协议](docs/websocket-protocol.md) — 底层 protobuf 协议定义与编解码
+- [Node 原生 UDS](docs/unix-socket-transport.md) — 握手、长度帧、取消、背压与兼容性边界
+- [实时功能](docs/realtime-features.md) — 短期重连 token、专用 Stream、trace、recipient 游标与当前用户选择器
 - [开发、测试与发布](docs/development.md) — 本地开发、运行测试与发布流程

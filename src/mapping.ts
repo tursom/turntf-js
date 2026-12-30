@@ -17,6 +17,7 @@ import {
   type ResolvedSession as ProtoResolvedSession,
   type ScanUserMetadataResponse as ProtoScanUserMetadataResponse,
   type SessionRef as ProtoSessionRef,
+  type StreamFramePushed as ProtoStreamFramePushed,
   type TransientAccepted as ProtoTransientAccepted,
   type UserMetadata as ProtoUserMetadata,
   type User as ProtoUser,
@@ -44,6 +45,7 @@ import {
   type RelayAccepted,
   type ResolvedSession,
   type SessionRef,
+  type StreamFramePushed,
   type Subscription,
   type UserMetadata,
   type UserMetadataScanResult,
@@ -81,7 +83,8 @@ export function sessionRefToProto(ref: SessionRef): ProtoSessionRef {
  * @returns Protobuf 格式的消息游标
  */
 export function cursorToProto(cursor: MessageCursor): ProtoMessageCursor {
-  return { nodeId: cursor.nodeId, seq: cursor.seq };
+  return { nodeId: cursor.nodeId, seq: cursor.seq,
+    ...(cursor.recipient == null ? {} : { recipient: userRefToProto(cursor.recipient) }) };
 }
 
 /**
@@ -92,7 +95,21 @@ export function cursorToProto(cursor: MessageCursor): ProtoMessageCursor {
  * @returns 领域模型的消息游标
  */
 export function cursorFromProto(cursor: ProtoMessageCursor | undefined): MessageCursor {
-  return { nodeId: cursor?.nodeId ?? "0", seq: cursor?.seq ?? "0" };
+  return { nodeId: cursor?.nodeId ?? "0", seq: cursor?.seq ?? "0",
+    ...(cursor?.recipient == null ? {} : { recipient: userRefFromProto(cursor.recipient) }) };
+}
+
+/** 专用 Stream 帧映射，不经过 Packet / Relay，也不转成 number。 */
+export function streamFrameFromProto(frame: ProtoStreamFramePushed): StreamFramePushed {
+  if (frame.streamId.length !== 16 || !Number.isInteger(frame.kind) || frame.kind < 1 || frame.kind > 6) {
+    throw new ProtocolError("invalid stream frame: expected 16-byte stream_id and kind 1..6");
+  }
+  return {
+    sender: userRefFromProto(frame.sender), recipient: userRefFromProto(frame.recipient),
+    sourceSession: sessionRefFromProto(frame.sourceSession),
+    streamId: cloneBytes(frame.streamId), kind: frame.kind as StreamFramePushed["kind"],
+    epoch: frame.epoch, offset: frame.offset, window: frame.window, payload: cloneBytes(frame.payload)
+  };
 }
 
 /**
@@ -513,6 +530,7 @@ export function operationsStatusFromProto(status: ProtoOperationsStatus | undefi
     writeGateReady: status.writeGateReady,
     conflictTotal: status.conflictTotal,
     messageTrim: messageTrimStatusFromProto(status.messageTrim),
+    eventLogTrim: messageTrimStatusFromProto(status.eventLogTrim),
     projection: projectionStatusFromProto(status.projection),
     peers: status.peers.map(peerStatusFromProto)
   };

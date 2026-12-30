@@ -1,5 +1,9 @@
 # WebSocket 实时客户端流程
 
+本文的登录、RPC、持久化与重连流程也由 Node 原生 UDS 复用。
+设置非空 `unixSocketPath` 时，dial 和帧读写改为内部 `Transport` 的 UDS 实现；
+握手、背压、取消和协议边界见 [原生 UDS](unix-socket-transport.md)。
+
 本文档详细说明 `Client` 的完整生命周期，包括连接建立、消息处理、自动重连与关闭流程。
 
 ## 1. 客户端状态机
@@ -49,8 +53,8 @@ connectAndServe()
   │     └─ 等待 WebSocket 握手完成
   │
   ├─ 3. 发送首帧 LoginRequest（protobuf ClientEnvelope）
-  │     ├─ user = { nodeId, userId }
-  │     ├─ password = bcrypt 哈希值
+  │     ├─ user = { nodeId, userId } 或 login_name（恰好一个）
+  │     ├─ 未过期 reconnect_token 优先，否则使用 password
   │     ├─ seen_messages = 从 CursorStore 加载的游标列表
   │     ├─ transient_only = ClientOptions.transientOnly
   │     └─ protocol_version = 固定的 client-v1alpha5
@@ -79,7 +83,9 @@ connectAndServe()
 | 字段 | 来源 | 说明 |
 |---|---|---|
 | `user` | `ClientOptions.credentials` | 节点 ID + 用户 ID |
-| `password` | `passwordWireValue(credentials.password)` | bcrypt 哈希的密码值 |
+| `login_name` | `ClientOptions.credentials` | 与 user 二选一 |
+| `password` | `passwordWireValue(credentials.password)` | 无有效 token 时发送 |
+| `reconnect_token` | 当前 Client 内存缓存 | 未过期时优先，密码置空 |
 | `seen_messages` | `cursorStore.loadSeenMessages()` | 已确认落盘的消息游标数组 |
 | `transient_only` | `ClientOptions.transientOnly` | 是否仅需要瞬时流量 |
 | `protocol_version` | SDK 固定常量 | 固定为 `client-v1alpha5`，无配置项 |
@@ -89,6 +95,7 @@ connectAndServe()
 - `user`：服务端返回的完整用户信息
 - `protocol_version`：必须确认协议版本 `"client-v1alpha5"`
 - `session_ref`：当前会话引用（`servingNodeId` + `sessionId`）
+- `reconnect_token` / `reconnect_token_expires_at_unix`：成功登录后替换缓存，后者保留 Unix 秒字符串；HTTP Bearer 独立。
 
 版本校验发生在 `sessionRef`、`connected` 和 `onLogin` 发布之前。空值或其他版本
 会抛出 `ProtocolError`，关闭当前连接并停止自动重连。
@@ -118,6 +125,8 @@ readLoop 收到 ServerEnvelope
   │             resolvePending(requestId, relayAccepted)
   │
   ├─ pong → resolvePending(requestId)
+  ├─ streamFrame → 启动可选 onStreamFrame（不等待异步回调）
+  ├─ streamFrameResult → resolvePending(requestId, result)
   │
   ├─ createUserResponse → resolvePending(requestId, user)
   ├─ getUserResponse → resolvePending(requestId, user)
@@ -145,7 +154,7 @@ readLoop 收到 ServerEnvelope
 SDK 处理持久消息的顺序是固定的，这是 SDK 的可靠性核心：
 
 1. `await cursorStore.saveMessage(message)` — 将完整消息写入业务持久化层
-2. `await cursorStore.saveCursor(cursor)` — 写入游标 `(nodeId, seq)`
+2. `await cursorStore.saveCursor(cursor)` — 写入游标 `(recipient, nodeId, seq)`
 3. 如果 `ackMessages = true`，发送 `AckMessage` — 通知服务端已确认
 4. `await handler.onMessage(message)` — 交给业务回调消费
 
@@ -197,7 +206,7 @@ SDK 处理持久消息的顺序是固定的，这是 SDK 的可靠性核心：
 ```
 pingLoop:
   循环:
-    1. sleep(pingIntervalMs, lifecycleAbort.signal)
+    1. sleep(pingIntervalMs, 本次连接的 pingAbort.signal)
     2. 如果 closed 或 disconnected，退出
     3. 发送 Ping RPC（超时 = requestTimeoutMs）
     4. 如果 Ping 失败（非 NotConnectedError / ClosedError / DisconnectedError），
@@ -214,7 +223,8 @@ pingLoop:
 
 - WebSocket 连接被远程关闭
 - 网络错误导致读操作失败
-- 服务端发送 `error`（`requestId === "0"`）
+
+登录后的零 ID 错误通过 `onError` 报告；若服务端同时关闭连接，读循环退出并按重连策略处理。
 
 ### 5.2 重连行为
 
@@ -248,6 +258,9 @@ readLoop 退出
 ### 5.3 重连时的消息恢复
 
 每次重连前，SDK 重新调用 `cursorStore.loadSeenMessages()`，然后在新的 `LoginRequest.seen_messages` 中发送这些游标。这是真正的可靠恢复机制（`AckMessage` 只是连接内的去重提示，不持久化）。
+游标保留 recipient，同生产节点/序号的不同收件箱独立。旧游标缺 recipient 时原样发送，服务端按当前用户解释。
+重连优先使用缓存的未过期 token，成功后轮换；过期使用密码。token unauthorized 会清缓存并停止重试，
+调用方显式 `connect()` 才开始新密码登录周期，详见 [实时功能](realtime-features.md)。
 
 ### 5.4 停止重连的条件
 
@@ -265,7 +278,7 @@ readLoop 退出
 close()
   ├─ 如果已 closed → wait runTask 完成，return
   ├─ 设置 closed = true, stopReconnect = true
-  ├─ lifecycleAbort.abort(new ClosedError()) → 中断所有等待循环
+  ├─ runAbort.abort(new ClosedError()) → 中断运行周期的拨号与退避等待
   ├─ rejectConnectWaiter(new ClosedError())
   ├─ failAllPending(new ClosedError()) → 所有 pending RPC 失败
   ├─ 断开 socket 和 connectingSocket
@@ -294,6 +307,7 @@ close()
 | 登录成功 | `onLogin(LoginInfo)` | 刚设置完 `sessionRef`，resolve `connect()` 之前 |
 | 持久消息 | `onMessage(Message)` | `saveMessage` + `saveCursor` + ack 完成后 |
 | 瞬时包 | `onPacket(Packet)` | 收到后立即 |
+| 专用 Stream | 可选 `onStreamFrame(StreamFramePushed)` | 按读取顺序启动，异步完成不阻塞 reader |
 | 错误 | `onError(error)` | 重连前、ping 失败、ack 异常、readLoop 内 handle 异常 |
 | 断线 | `onDisconnect(error)` | readLoop 退出后，failAllPending、关闭 socket 之后 |
 
@@ -321,4 +335,7 @@ URL 转换规则（`websocketUrl()` 函数）：
 - `sendEnvelope()` 检查 `this.closed` 和 socket 状态
 - `registerPending()` 检查 `this.closed`
 - `run()` 循环检查 `this.closed`
-- `lifecycleAbort` 在 `close()` 时 abort，中断所有 `sleep()` 和 `waitForPromise()`
+- `runAbort` 在 `close()` 或取消未完成的 `connect()` 时 abort，终止当前运行周期
+
+专用 Stream 的本地写成功与 tracked API 都复用写队列；tracked 等待服务端结果时只保留 pending，
+不会阻塞 reader，因此 `onStreamFrame` 内可等待 tracked 回复。取消/超时清 pending，断线失败且不重放。

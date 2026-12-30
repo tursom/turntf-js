@@ -20,6 +20,9 @@ import {
   type PeerOriginStatus,
   type PeerStatus,
   type RequestOptions,
+  type RelayAccepted,
+  type SendMessageOptions,
+  type TraceOptions,
   type ScanUserMetadataRequest,
   type UpdateUserRequest,
   type User,
@@ -317,7 +320,7 @@ export class HTTPClient {
    * @returns 发送的消息对象
    * @throws 如果消息体为空则抛出错误
    */
-  async postMessage(token: string, target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message> {
+  async postMessage(token: string, target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message> {
     validateUserRef(target, "target");
     if (body.length === 0) {
       throw new Error("body is required");
@@ -326,7 +329,9 @@ export class HTTPClient {
       "POST",
       `/nodes/${target.nodeId}/users/${target.userId}/messages`,
       token,
-      { body: bytesToBase64(body) },
+      { body: bytesToBase64(body),
+        ...(options?.traceRequested == null ? {} : { trace_requested: options.traceRequested }),
+        ...(options?.syncMode == null ? {} : { sync_mode: options.syncMode }) },
       [200, 201],
       options
     );
@@ -351,8 +356,16 @@ export class HTTPClient {
     relayTarget: UserRef,
     body: Uint8Array,
     mode: DeliveryMode,
-    options?: RequestOptions
+    options?: TraceOptions
   ): Promise<void> {
+    await this.postPacketWithResult(token, targetNodeId, relayTarget, body, mode, options);
+  }
+
+  /** 与 postPacket 使用相同请求，额外返回受理信息与可选 traceId；旧方法仍返回 void。 */
+  async postPacketWithResult(
+    token: string, targetNodeId: string, relayTarget: UserRef, body: Uint8Array,
+    mode: DeliveryMode, options?: TraceOptions
+  ): Promise<RelayAccepted> {
     toRequiredWireInteger(targetNodeId, "targetNodeId");
     validateUserRef(relayTarget, "relayTarget");
     if (targetNodeId !== relayTarget.nodeId) {
@@ -362,18 +375,27 @@ export class HTTPClient {
       throw new Error("body is required");
     }
     validateDeliveryMode(mode);
-    await this.doJSON(
+    const response = await this.doJSON(
       "POST",
       `/nodes/${relayTarget.nodeId}/users/${relayTarget.userId}/messages`,
       token,
       {
         body: bytesToBase64(body),
         delivery_kind: "transient",
-        delivery_mode: mode
+        delivery_mode: mode,
+        ...(options?.traceRequested == null ? {} : { trace_requested: options.traceRequested })
       },
       [202],
       options
     );
+    return {
+      packetId: idToString(objectField(response, "packet_id")),
+      sourceNodeId: idToString(objectField(response, "source_node_id")),
+      targetNodeId: idToString(objectField(response, "target_node_id")),
+      recipient: userRefFromHTTP(objectField(response, "recipient")),
+      deliveryMode: String(objectField(response, "delivery_mode") ?? "") as DeliveryMode,
+      ...traceFromHTTP(response)
+    };
   }
 
   /**
@@ -962,6 +984,7 @@ function userFromHTTP(value: unknown): User {
 
 function messageFromHTTP(value: unknown): Message {
   return {
+    ...traceFromHTTP(value),
     recipient: userRefFromHTTP(objectField(value, "recipient")),
     nodeId: idToString(objectField(value, "node_id")),
     seq: idToString(objectField(value, "seq")),
@@ -978,6 +1001,11 @@ function clusterNodeFromHTTP(value: unknown): ClusterNode {
     configuredUrl: String(objectField(value, "configured_url") ?? ""),
     source: String(objectField(value, "source") ?? "")
   };
+}
+
+function traceFromHTTP(value: unknown): { traceId?: string } {
+  const traceId = objectField(value, "trace_id");
+  return typeof traceId === "string" && traceId !== "" ? { traceId } : {};
 }
 
 function loggedInUserFromHTTP(value: unknown): LoggedInUser {
@@ -1172,6 +1200,10 @@ function operationsStatusFromHTTP(value: unknown): OperationsStatus {
     messageTrim: {
       trimmedTotal: idToString(objectField(objectField(value, "message_trim"), "trimmed_total")),
       lastTrimmedAt: String(objectField(objectField(value, "message_trim"), "last_trimmed_at") ?? "")
+    },
+    eventLogTrim: {
+      trimmedTotal: idToString(objectField(objectField(value, "event_log_trim"), "trimmed_total")),
+      lastTrimmedAt: String(objectField(objectField(value, "event_log_trim"), "last_trimmed_at") ?? "")
     },
     projection: {
       pendingTotal: idToString(objectField(objectField(value, "projection"), "pending_total")),

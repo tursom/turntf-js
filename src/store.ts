@@ -25,7 +25,7 @@ export class MemoryCursorStore implements CursorStore {
   private readonly order: MessageCursor[] = [];
 
   loadSeenMessages(): MessageCursor[] {
-    return this.order.map((cursor) => ({ ...cursor }));
+    return this.order.map(cloneCursor);
   }
 
   saveMessage(message: Message): void {
@@ -36,7 +36,7 @@ export class MemoryCursorStore implements CursorStore {
     const key = cursorKey(cursor);
     if (!this.messages.has(key)) {
       this.messages.set(key, {
-        recipient: { nodeId: "0", userId: "0" },
+        recipient: { ...(cursor.recipient ?? { nodeId: "0", userId: "0" }) },
         nodeId: cursor.nodeId,
         seq: cursor.seq,
         sender: { nodeId: "0", userId: "0" },
@@ -44,8 +44,8 @@ export class MemoryCursorStore implements CursorStore {
         createdAtHlc: ""
       });
     }
-    if (!this.order.some((item) => item.nodeId === cursor.nodeId && item.seq === cursor.seq)) {
-      this.order.push({ ...cursor });
+    if (!this.order.some((item) => cursorKey(item) === key)) {
+      this.order.push(cloneCursor(cursor));
     }
   }
 
@@ -71,14 +71,19 @@ export class MemoryCursorStore implements CursorStore {
   }
 }
 
-/** 根据游标生成 Map 的键值，格式为 "nodeId:seq" */
+/** 缺 recipient 的旧游标保留独立命名空间，不冒充其他收件箱。 */
 function cursorKey(cursor: MessageCursor): string {
-  return `${cursor.nodeId}:${cursor.seq}`;
+  return `${cursor.recipient == null ? "legacy" : `${cursor.recipient.nodeId}:${cursor.recipient.userId}`}:${cursor.nodeId}:${cursor.seq}`;
+}
+
+function cloneCursor(cursor: MessageCursor): MessageCursor {
+  return { ...cursor, ...(cursor.recipient == null ? {} : { recipient: { ...cursor.recipient } }) };
 }
 
 /** 深拷贝 Message 对象 */
 function cloneMessage(message: Message): Message {
   return {
+    ...(message.traceId == null ? {} : { traceId: message.traceId }),
     recipient: { ...message.recipient },
     nodeId: message.nodeId,
     seq: message.seq,

@@ -156,6 +156,12 @@ export interface ClientEnvelope {
          */
         listUsers: ListUsersRequest;
     } | {
+        oneofKind: "streamFrame";
+        /**
+         * @generated from protobuf field: notifier.client.v1.StreamFrameRequest stream_frame = 26
+         */
+        streamFrame: StreamFrameRequest;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -317,8 +323,111 @@ export interface ServerEnvelope {
          */
         listUsersResponse: ListUsersResponse;
     } | {
+        oneofKind: "streamFrame";
+        /**
+         * @generated from protobuf field: notifier.client.v1.StreamFramePushed stream_frame = 26
+         */
+        streamFrame: StreamFramePushed;
+    } | {
+        oneofKind: "streamFrameResult";
+        /**
+         * @generated from protobuf field: notifier.client.v1.StreamFrameResult stream_frame_result = 27
+         */
+        streamFrameResult: StreamFrameResult;
+    } | {
         oneofKind: undefined;
     };
+}
+/**
+ * @generated from protobuf message notifier.client.v1.StreamFrameResult
+ */
+export interface StreamFrameResult {
+    /**
+     * @generated from protobuf field: uint64 request_id = 1
+     */
+    requestId: string;
+}
+/**
+ * @generated from protobuf message notifier.client.v1.StreamFrameRequest
+ */
+export interface StreamFrameRequest {
+    /**
+     * @generated from protobuf field: uint64 request_id = 1
+     */
+    requestId: string;
+    /**
+     * @generated from protobuf field: notifier.client.v1.UserRef target = 2
+     */
+    target?: UserRef;
+    /**
+     * @generated from protobuf field: notifier.client.v1.SessionRef target_session = 3
+     */
+    targetSession?: SessionRef;
+    /**
+     * @generated from protobuf field: bytes stream_id = 4
+     */
+    streamId: Uint8Array;
+    /**
+     * @generated from protobuf field: uint32 kind = 5
+     */
+    kind: number;
+    /**
+     * @generated from protobuf field: uint64 epoch = 6
+     */
+    epoch: string;
+    /**
+     * @generated from protobuf field: uint64 offset = 7
+     */
+    offset: string;
+    /**
+     * @generated from protobuf field: uint64 window = 8
+     */
+    window: string;
+    /**
+     * @generated from protobuf field: bytes payload = 9
+     */
+    payload: Uint8Array;
+}
+/**
+ * @generated from protobuf message notifier.client.v1.StreamFramePushed
+ */
+export interface StreamFramePushed {
+    /**
+     * @generated from protobuf field: notifier.client.v1.UserRef sender = 1
+     */
+    sender?: UserRef;
+    /**
+     * @generated from protobuf field: notifier.client.v1.UserRef recipient = 2
+     */
+    recipient?: UserRef;
+    /**
+     * @generated from protobuf field: notifier.client.v1.SessionRef source_session = 3
+     */
+    sourceSession?: SessionRef;
+    /**
+     * @generated from protobuf field: bytes stream_id = 4
+     */
+    streamId: Uint8Array;
+    /**
+     * @generated from protobuf field: uint32 kind = 5
+     */
+    kind: number;
+    /**
+     * @generated from protobuf field: uint64 epoch = 6
+     */
+    epoch: string;
+    /**
+     * @generated from protobuf field: uint64 offset = 7
+     */
+    offset: string;
+    /**
+     * @generated from protobuf field: uint64 window = 8
+     */
+    window: string;
+    /**
+     * @generated from protobuf field: bytes payload = 9
+     */
+    payload: Uint8Array;
 }
 /**
  * @generated from protobuf message notifier.client.v1.LoginRequest
@@ -348,6 +457,12 @@ export interface LoginRequest {
      * @generated from protobuf field: string protocol_version = 6
      */
     protocolVersion: string;
+    /**
+     * 短期重连凭据；提供时优先于 password 校验。
+     *
+     * @generated from protobuf field: string reconnect_token = 7
+     */
+    reconnectToken: string;
 }
 /**
  * @generated from protobuf message notifier.client.v1.LoginResponse
@@ -365,6 +480,16 @@ export interface LoginResponse {
      * @generated from protobuf field: notifier.client.v1.SessionRef session_ref = 3
      */
     sessionRef?: SessionRef;
+    /**
+     * 每次成功登录都会签发或刷新；仅用于后续长连接登录。
+     *
+     * @generated from protobuf field: string reconnect_token = 4
+     */
+    reconnectToken: string;
+    /**
+     * @generated from protobuf field: int64 reconnect_token_expires_at_unix = 5
+     */
+    reconnectTokenExpiresAtUnix: string;
 }
 /**
  * @generated from protobuf message notifier.client.v1.SendMessageRequest
@@ -398,6 +523,10 @@ export interface SendMessageRequest {
      * @generated from protobuf field: notifier.client.v1.SessionRef target_session = 7
      */
     targetSession?: SessionRef;
+    /**
+     * @generated from protobuf field: bool trace_requested = 8
+     */
+    traceRequested: boolean;
 }
 /**
  * @generated from protobuf message notifier.client.v1.SendMessageResponse
@@ -425,6 +554,10 @@ export interface SendMessageResponse {
     } | {
         oneofKind: undefined;
     };
+    /**
+     * @generated from protobuf field: string trace_id = 4
+     */
+    traceId: string;
 }
 /**
  * @generated from protobuf message notifier.client.v1.MessagePushed
@@ -1297,6 +1430,10 @@ export interface MessageCursor {
      * @generated from protobuf field: int64 seq = 2
      */
     seq: string;
+    /**
+     * @generated from protobuf field: notifier.client.v1.UserRef recipient = 3
+     */
+    recipient?: UserRef;
 }
 /**
  * @generated from protobuf message notifier.client.v1.UserRef
@@ -1837,7 +1974,8 @@ class ClientEnvelope$Type extends MessageType<ClientEnvelope> {
             { no: 20, name: "upsert_user_metadata", kind: "message", oneof: "body", T: () => UpsertUserMetadataRequest },
             { no: 21, name: "delete_user_metadata", kind: "message", oneof: "body", T: () => DeleteUserMetadataRequest },
             { no: 22, name: "scan_user_metadata", kind: "message", oneof: "body", T: () => ScanUserMetadataRequest },
-            { no: 23, name: "list_users", kind: "message", oneof: "body", T: () => ListUsersRequest }
+            { no: 23, name: "list_users", kind: "message", oneof: "body", T: () => ListUsersRequest },
+            { no: 26, name: "stream_frame", kind: "message", oneof: "body", T: () => StreamFrameRequest }
         ]);
     }
     override create(value?: PartialMessage<ClientEnvelope>): ClientEnvelope {
@@ -1990,6 +2128,12 @@ class ClientEnvelope$Type extends MessageType<ClientEnvelope> {
                         listUsers: ListUsersRequest.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).listUsers)
                     };
                     break;
+                case /* notifier.client.v1.StreamFrameRequest stream_frame */ 26:
+                    message.body = {
+                        oneofKind: "streamFrame",
+                        streamFrame: StreamFrameRequest.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).streamFrame)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2071,6 +2215,9 @@ class ClientEnvelope$Type extends MessageType<ClientEnvelope> {
         /* notifier.client.v1.ListUsersRequest list_users = 23; */
         if (message.body.oneofKind === "listUsers")
             ListUsersRequest.internalBinaryWrite(message.body.listUsers, writer.tag(23, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.StreamFrameRequest stream_frame = 26; */
+        if (message.body.oneofKind === "streamFrame")
+            StreamFrameRequest.internalBinaryWrite(message.body.streamFrame, writer.tag(26, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -2109,7 +2256,9 @@ class ServerEnvelope$Type extends MessageType<ServerEnvelope> {
             { no: 22, name: "upsert_user_metadata_response", kind: "message", oneof: "body", T: () => UpsertUserMetadataResponse },
             { no: 23, name: "delete_user_metadata_response", kind: "message", oneof: "body", T: () => DeleteUserMetadataResponse },
             { no: 24, name: "scan_user_metadata_response", kind: "message", oneof: "body", T: () => ScanUserMetadataResponse },
-            { no: 25, name: "list_users_response", kind: "message", oneof: "body", T: () => ListUsersResponse }
+            { no: 25, name: "list_users_response", kind: "message", oneof: "body", T: () => ListUsersResponse },
+            { no: 26, name: "stream_frame", kind: "message", oneof: "body", T: () => StreamFramePushed },
+            { no: 27, name: "stream_frame_result", kind: "message", oneof: "body", T: () => StreamFrameResult }
         ]);
     }
     override create(value?: PartialMessage<ServerEnvelope>): ServerEnvelope {
@@ -2274,6 +2423,18 @@ class ServerEnvelope$Type extends MessageType<ServerEnvelope> {
                         listUsersResponse: ListUsersResponse.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).listUsersResponse)
                     };
                     break;
+                case /* notifier.client.v1.StreamFramePushed stream_frame */ 26:
+                    message.body = {
+                        oneofKind: "streamFrame",
+                        streamFrame: StreamFramePushed.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).streamFrame)
+                    };
+                    break;
+                case /* notifier.client.v1.StreamFrameResult stream_frame_result */ 27:
+                    message.body = {
+                        oneofKind: "streamFrameResult",
+                        streamFrameResult: StreamFrameResult.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).streamFrameResult)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2361,6 +2522,12 @@ class ServerEnvelope$Type extends MessageType<ServerEnvelope> {
         /* notifier.client.v1.ListUsersResponse list_users_response = 25; */
         if (message.body.oneofKind === "listUsersResponse")
             ListUsersResponse.internalBinaryWrite(message.body.listUsersResponse, writer.tag(25, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.StreamFramePushed stream_frame = 26; */
+        if (message.body.oneofKind === "streamFrame")
+            StreamFramePushed.internalBinaryWrite(message.body.streamFrame, writer.tag(26, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.StreamFrameResult stream_frame_result = 27; */
+        if (message.body.oneofKind === "streamFrameResult")
+            StreamFrameResult.internalBinaryWrite(message.body.streamFrameResult, writer.tag(27, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -2372,6 +2539,270 @@ class ServerEnvelope$Type extends MessageType<ServerEnvelope> {
  */
 export const ServerEnvelope = new ServerEnvelope$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class StreamFrameResult$Type extends MessageType<StreamFrameResult> {
+    constructor() {
+        super("notifier.client.v1.StreamFrameResult", [
+            { no: 1, name: "request_id", kind: "scalar", T: 4 /*ScalarType.UINT64*/ }
+        ]);
+    }
+    override create(value?: PartialMessage<StreamFrameResult>): StreamFrameResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.requestId = "0";
+        if (value !== undefined)
+            reflectionMergePartial<StreamFrameResult>(this, message, value);
+        return message;
+    }
+    override internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: StreamFrameResult): StreamFrameResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* uint64 request_id */ 1:
+                    message.requestId = reader.uint64().toString();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    override internalBinaryWrite(message: StreamFrameResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* uint64 request_id = 1; */
+        if (message.requestId !== "0")
+            writer.tag(1, WireType.Varint).uint64(message.requestId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message notifier.client.v1.StreamFrameResult
+ */
+export const StreamFrameResult = new StreamFrameResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class StreamFrameRequest$Type extends MessageType<StreamFrameRequest> {
+    constructor() {
+        super("notifier.client.v1.StreamFrameRequest", [
+            { no: 1, name: "request_id", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 2, name: "target", kind: "message", T: () => UserRef },
+            { no: 3, name: "target_session", kind: "message", T: () => SessionRef },
+            { no: 4, name: "stream_id", kind: "scalar", T: 12 /*ScalarType.BYTES*/ },
+            { no: 5, name: "kind", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 6, name: "epoch", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 7, name: "offset", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 8, name: "window", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 9, name: "payload", kind: "scalar", T: 12 /*ScalarType.BYTES*/ }
+        ]);
+    }
+    override create(value?: PartialMessage<StreamFrameRequest>): StreamFrameRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.requestId = "0";
+        message.streamId = new Uint8Array(0);
+        message.kind = 0;
+        message.epoch = "0";
+        message.offset = "0";
+        message.window = "0";
+        message.payload = new Uint8Array(0);
+        if (value !== undefined)
+            reflectionMergePartial<StreamFrameRequest>(this, message, value);
+        return message;
+    }
+    override internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: StreamFrameRequest): StreamFrameRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* uint64 request_id */ 1:
+                    message.requestId = reader.uint64().toString();
+                    break;
+                case /* notifier.client.v1.UserRef target */ 2:
+                    message.target = UserRef.internalBinaryRead(reader, reader.uint32(), options, message.target);
+                    break;
+                case /* notifier.client.v1.SessionRef target_session */ 3:
+                    message.targetSession = SessionRef.internalBinaryRead(reader, reader.uint32(), options, message.targetSession);
+                    break;
+                case /* bytes stream_id */ 4:
+                    message.streamId = reader.bytes();
+                    break;
+                case /* uint32 kind */ 5:
+                    message.kind = reader.uint32();
+                    break;
+                case /* uint64 epoch */ 6:
+                    message.epoch = reader.uint64().toString();
+                    break;
+                case /* uint64 offset */ 7:
+                    message.offset = reader.uint64().toString();
+                    break;
+                case /* uint64 window */ 8:
+                    message.window = reader.uint64().toString();
+                    break;
+                case /* bytes payload */ 9:
+                    message.payload = reader.bytes();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    override internalBinaryWrite(message: StreamFrameRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* uint64 request_id = 1; */
+        if (message.requestId !== "0")
+            writer.tag(1, WireType.Varint).uint64(message.requestId);
+        /* notifier.client.v1.UserRef target = 2; */
+        if (message.target)
+            UserRef.internalBinaryWrite(message.target, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.SessionRef target_session = 3; */
+        if (message.targetSession)
+            SessionRef.internalBinaryWrite(message.targetSession, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* bytes stream_id = 4; */
+        if (message.streamId.length)
+            writer.tag(4, WireType.LengthDelimited).bytes(message.streamId);
+        /* uint32 kind = 5; */
+        if (message.kind !== 0)
+            writer.tag(5, WireType.Varint).uint32(message.kind);
+        /* uint64 epoch = 6; */
+        if (message.epoch !== "0")
+            writer.tag(6, WireType.Varint).uint64(message.epoch);
+        /* uint64 offset = 7; */
+        if (message.offset !== "0")
+            writer.tag(7, WireType.Varint).uint64(message.offset);
+        /* uint64 window = 8; */
+        if (message.window !== "0")
+            writer.tag(8, WireType.Varint).uint64(message.window);
+        /* bytes payload = 9; */
+        if (message.payload.length)
+            writer.tag(9, WireType.LengthDelimited).bytes(message.payload);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message notifier.client.v1.StreamFrameRequest
+ */
+export const StreamFrameRequest = new StreamFrameRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class StreamFramePushed$Type extends MessageType<StreamFramePushed> {
+    constructor() {
+        super("notifier.client.v1.StreamFramePushed", [
+            { no: 1, name: "sender", kind: "message", T: () => UserRef },
+            { no: 2, name: "recipient", kind: "message", T: () => UserRef },
+            { no: 3, name: "source_session", kind: "message", T: () => SessionRef },
+            { no: 4, name: "stream_id", kind: "scalar", T: 12 /*ScalarType.BYTES*/ },
+            { no: 5, name: "kind", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 6, name: "epoch", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 7, name: "offset", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 8, name: "window", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
+            { no: 9, name: "payload", kind: "scalar", T: 12 /*ScalarType.BYTES*/ }
+        ]);
+    }
+    override create(value?: PartialMessage<StreamFramePushed>): StreamFramePushed {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.streamId = new Uint8Array(0);
+        message.kind = 0;
+        message.epoch = "0";
+        message.offset = "0";
+        message.window = "0";
+        message.payload = new Uint8Array(0);
+        if (value !== undefined)
+            reflectionMergePartial<StreamFramePushed>(this, message, value);
+        return message;
+    }
+    override internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: StreamFramePushed): StreamFramePushed {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* notifier.client.v1.UserRef sender */ 1:
+                    message.sender = UserRef.internalBinaryRead(reader, reader.uint32(), options, message.sender);
+                    break;
+                case /* notifier.client.v1.UserRef recipient */ 2:
+                    message.recipient = UserRef.internalBinaryRead(reader, reader.uint32(), options, message.recipient);
+                    break;
+                case /* notifier.client.v1.SessionRef source_session */ 3:
+                    message.sourceSession = SessionRef.internalBinaryRead(reader, reader.uint32(), options, message.sourceSession);
+                    break;
+                case /* bytes stream_id */ 4:
+                    message.streamId = reader.bytes();
+                    break;
+                case /* uint32 kind */ 5:
+                    message.kind = reader.uint32();
+                    break;
+                case /* uint64 epoch */ 6:
+                    message.epoch = reader.uint64().toString();
+                    break;
+                case /* uint64 offset */ 7:
+                    message.offset = reader.uint64().toString();
+                    break;
+                case /* uint64 window */ 8:
+                    message.window = reader.uint64().toString();
+                    break;
+                case /* bytes payload */ 9:
+                    message.payload = reader.bytes();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    override internalBinaryWrite(message: StreamFramePushed, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* notifier.client.v1.UserRef sender = 1; */
+        if (message.sender)
+            UserRef.internalBinaryWrite(message.sender, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.UserRef recipient = 2; */
+        if (message.recipient)
+            UserRef.internalBinaryWrite(message.recipient, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* notifier.client.v1.SessionRef source_session = 3; */
+        if (message.sourceSession)
+            SessionRef.internalBinaryWrite(message.sourceSession, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* bytes stream_id = 4; */
+        if (message.streamId.length)
+            writer.tag(4, WireType.LengthDelimited).bytes(message.streamId);
+        /* uint32 kind = 5; */
+        if (message.kind !== 0)
+            writer.tag(5, WireType.Varint).uint32(message.kind);
+        /* uint64 epoch = 6; */
+        if (message.epoch !== "0")
+            writer.tag(6, WireType.Varint).uint64(message.epoch);
+        /* uint64 offset = 7; */
+        if (message.offset !== "0")
+            writer.tag(7, WireType.Varint).uint64(message.offset);
+        /* uint64 window = 8; */
+        if (message.window !== "0")
+            writer.tag(8, WireType.Varint).uint64(message.window);
+        /* bytes payload = 9; */
+        if (message.payload.length)
+            writer.tag(9, WireType.LengthDelimited).bytes(message.payload);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message notifier.client.v1.StreamFramePushed
+ */
+export const StreamFramePushed = new StreamFramePushed$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class LoginRequest$Type extends MessageType<LoginRequest> {
     constructor() {
         super("notifier.client.v1.LoginRequest", [
@@ -2380,7 +2811,8 @@ class LoginRequest$Type extends MessageType<LoginRequest> {
             { no: 3, name: "password", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
             { no: 4, name: "seen_messages", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => MessageCursor },
             { no: 5, name: "transient_only", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 6, name: "protocol_version", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+            { no: 6, name: "protocol_version", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 7, name: "reconnect_token", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     override create(value?: PartialMessage<LoginRequest>): LoginRequest {
@@ -2390,6 +2822,7 @@ class LoginRequest$Type extends MessageType<LoginRequest> {
         message.seenMessages = [];
         message.transientOnly = false;
         message.protocolVersion = "";
+        message.reconnectToken = "";
         if (value !== undefined)
             reflectionMergePartial<LoginRequest>(this, message, value);
         return message;
@@ -2416,6 +2849,9 @@ class LoginRequest$Type extends MessageType<LoginRequest> {
                     break;
                 case /* string protocol_version */ 6:
                     message.protocolVersion = reader.string();
+                    break;
+                case /* string reconnect_token */ 7:
+                    message.reconnectToken = reader.string();
                     break;
                 default:
                     let u = options.readUnknownField;
@@ -2447,6 +2883,9 @@ class LoginRequest$Type extends MessageType<LoginRequest> {
         /* string protocol_version = 6; */
         if (message.protocolVersion !== "")
             writer.tag(6, WireType.LengthDelimited).string(message.protocolVersion);
+        /* string reconnect_token = 7; */
+        if (message.reconnectToken !== "")
+            writer.tag(7, WireType.LengthDelimited).string(message.reconnectToken);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -2463,12 +2902,16 @@ class LoginResponse$Type extends MessageType<LoginResponse> {
         super("notifier.client.v1.LoginResponse", [
             { no: 1, name: "user", kind: "message", T: () => User },
             { no: 2, name: "protocol_version", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
-            { no: 3, name: "session_ref", kind: "message", T: () => SessionRef }
+            { no: 3, name: "session_ref", kind: "message", T: () => SessionRef },
+            { no: 4, name: "reconnect_token", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "reconnect_token_expires_at_unix", kind: "scalar", T: 3 /*ScalarType.INT64*/ }
         ]);
     }
     override create(value?: PartialMessage<LoginResponse>): LoginResponse {
         const message = globalThis.Object.create((this.messagePrototype!));
         message.protocolVersion = "";
+        message.reconnectToken = "";
+        message.reconnectTokenExpiresAtUnix = "0";
         if (value !== undefined)
             reflectionMergePartial<LoginResponse>(this, message, value);
         return message;
@@ -2486,6 +2929,12 @@ class LoginResponse$Type extends MessageType<LoginResponse> {
                     break;
                 case /* notifier.client.v1.SessionRef session_ref */ 3:
                     message.sessionRef = SessionRef.internalBinaryRead(reader, reader.uint32(), options, message.sessionRef);
+                    break;
+                case /* string reconnect_token */ 4:
+                    message.reconnectToken = reader.string();
+                    break;
+                case /* int64 reconnect_token_expires_at_unix */ 5:
+                    message.reconnectTokenExpiresAtUnix = reader.int64().toString();
                     break;
                 default:
                     let u = options.readUnknownField;
@@ -2508,6 +2957,12 @@ class LoginResponse$Type extends MessageType<LoginResponse> {
         /* notifier.client.v1.SessionRef session_ref = 3; */
         if (message.sessionRef)
             SessionRef.internalBinaryWrite(message.sessionRef, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* string reconnect_token = 4; */
+        if (message.reconnectToken !== "")
+            writer.tag(4, WireType.LengthDelimited).string(message.reconnectToken);
+        /* int64 reconnect_token_expires_at_unix = 5; */
+        if (message.reconnectTokenExpiresAtUnix !== "0")
+            writer.tag(5, WireType.Varint).int64(message.reconnectTokenExpiresAtUnix);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -2528,7 +2983,8 @@ class SendMessageRequest$Type extends MessageType<SendMessageRequest> {
             { no: 4, name: "delivery_kind", kind: "enum", T: () => ["notifier.client.v1.ClientDeliveryKind", ClientDeliveryKind, "CLIENT_DELIVERY_KIND_"] },
             { no: 5, name: "delivery_mode", kind: "enum", T: () => ["notifier.client.v1.ClientDeliveryMode", ClientDeliveryMode, "CLIENT_DELIVERY_MODE_"] },
             { no: 6, name: "sync_mode", kind: "enum", T: () => ["notifier.client.v1.ClientMessageSyncMode", ClientMessageSyncMode, "CLIENT_MESSAGE_SYNC_MODE_"] },
-            { no: 7, name: "target_session", kind: "message", T: () => SessionRef }
+            { no: 7, name: "target_session", kind: "message", T: () => SessionRef },
+            { no: 8, name: "trace_requested", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
     override create(value?: PartialMessage<SendMessageRequest>): SendMessageRequest {
@@ -2538,6 +2994,7 @@ class SendMessageRequest$Type extends MessageType<SendMessageRequest> {
         message.deliveryKind = 0;
         message.deliveryMode = 0;
         message.syncMode = 0;
+        message.traceRequested = false;
         if (value !== undefined)
             reflectionMergePartial<SendMessageRequest>(this, message, value);
         return message;
@@ -2567,6 +3024,9 @@ class SendMessageRequest$Type extends MessageType<SendMessageRequest> {
                     break;
                 case /* notifier.client.v1.SessionRef target_session */ 7:
                     message.targetSession = SessionRef.internalBinaryRead(reader, reader.uint32(), options, message.targetSession);
+                    break;
+                case /* bool trace_requested */ 8:
+                    message.traceRequested = reader.bool();
                     break;
                 default:
                     let u = options.readUnknownField;
@@ -2601,6 +3061,9 @@ class SendMessageRequest$Type extends MessageType<SendMessageRequest> {
         /* notifier.client.v1.SessionRef target_session = 7; */
         if (message.targetSession)
             SessionRef.internalBinaryWrite(message.targetSession, writer.tag(7, WireType.LengthDelimited).fork(), options).join();
+        /* bool trace_requested = 8; */
+        if (message.traceRequested !== false)
+            writer.tag(8, WireType.Varint).bool(message.traceRequested);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -2617,13 +3080,15 @@ class SendMessageResponse$Type extends MessageType<SendMessageResponse> {
         super("notifier.client.v1.SendMessageResponse", [
             { no: 1, name: "request_id", kind: "scalar", T: 4 /*ScalarType.UINT64*/ },
             { no: 2, name: "message", kind: "message", oneof: "body", T: () => Message },
-            { no: 3, name: "transient_accepted", kind: "message", oneof: "body", T: () => TransientAccepted }
+            { no: 3, name: "transient_accepted", kind: "message", oneof: "body", T: () => TransientAccepted },
+            { no: 4, name: "trace_id", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     override create(value?: PartialMessage<SendMessageResponse>): SendMessageResponse {
         const message = globalThis.Object.create((this.messagePrototype!));
         message.requestId = "0";
         message.body = { oneofKind: undefined };
+        message.traceId = "";
         if (value !== undefined)
             reflectionMergePartial<SendMessageResponse>(this, message, value);
         return message;
@@ -2648,6 +3113,9 @@ class SendMessageResponse$Type extends MessageType<SendMessageResponse> {
                         transientAccepted: TransientAccepted.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).transientAccepted)
                     };
                     break;
+                case /* string trace_id */ 4:
+                    message.traceId = reader.string();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2669,6 +3137,9 @@ class SendMessageResponse$Type extends MessageType<SendMessageResponse> {
         /* notifier.client.v1.TransientAccepted transient_accepted = 3; */
         if (message.body.oneofKind === "transientAccepted")
             TransientAccepted.internalBinaryWrite(message.body.transientAccepted, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* string trace_id = 4; */
+        if (message.traceId !== "")
+            writer.tag(4, WireType.LengthDelimited).string(message.traceId);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -5826,7 +6297,8 @@ class MessageCursor$Type extends MessageType<MessageCursor> {
     constructor() {
         super("notifier.client.v1.MessageCursor", [
             { no: 1, name: "node_id", kind: "scalar", T: 3 /*ScalarType.INT64*/ },
-            { no: 2, name: "seq", kind: "scalar", T: 3 /*ScalarType.INT64*/ }
+            { no: 2, name: "seq", kind: "scalar", T: 3 /*ScalarType.INT64*/ },
+            { no: 3, name: "recipient", kind: "message", T: () => UserRef }
         ]);
     }
     override create(value?: PartialMessage<MessageCursor>): MessageCursor {
@@ -5848,6 +6320,9 @@ class MessageCursor$Type extends MessageType<MessageCursor> {
                 case /* int64 seq */ 2:
                     message.seq = reader.int64().toString();
                     break;
+                case /* notifier.client.v1.UserRef recipient */ 3:
+                    message.recipient = UserRef.internalBinaryRead(reader, reader.uint32(), options, message.recipient);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -5866,6 +6341,9 @@ class MessageCursor$Type extends MessageType<MessageCursor> {
         /* int64 seq = 2; */
         if (message.seq !== "0")
             writer.tag(2, WireType.Varint).int64(message.seq);
+        /* notifier.client.v1.UserRef recipient = 3; */
+        if (message.recipient)
+            UserRef.internalBinaryWrite(message.recipient, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

@@ -55,6 +55,7 @@ describe("Client", () => {
         body: {
           oneofKind: "loginResponse",
           loginResponse: {
+            reconnectToken: "", reconnectTokenExpiresAtUnix: "0",
             user: {
               nodeId: "4096",
               userId: "1025",
@@ -91,18 +92,20 @@ describe("Client", () => {
         }
       });
       const ack1 = await conn.readClientEnvelope();
-      expect(clientBody(ack1, "ackMessage").ackMessage.cursor).toEqual({ nodeId: "4096", seq: "7" });
+      expect(clientBody(ack1, "ackMessage").ackMessage.cursor).toEqual({ nodeId: "4096", seq: "7", recipient: { nodeId: "4096", userId: "1025" } });
 
       const sendPromise = client.sendMessage({ nodeId: "4096", userId: "1025" }, Buffer.from("payload"));
       const sendRequest = await conn.readClientEnvelope();
       const sendBody = clientBody(sendRequest, "sendMessage");
       expect(sendBody.sendMessage.deliveryKind).toBe(proto.ClientDeliveryKind.PERSISTENT);
+      expect(sendBody.sendMessage.traceRequested).toBe(false);
       expect(Array.from(sendBody.sendMessage.body)).toEqual(Array.from(Buffer.from("payload")));
 
       await conn.sendServerEnvelope({
         body: {
           oneofKind: "sendMessageResponse",
           sendMessageResponse: {
+            traceId: "",
             requestId: sendBody.sendMessage.requestId,
             body: {
               oneofKind: "message",
@@ -119,7 +122,7 @@ describe("Client", () => {
         }
       });
       const ack2 = await conn.readClientEnvelope();
-      expect(clientBody(ack2, "ackMessage").ackMessage.cursor).toEqual({ nodeId: "4096", seq: "8" });
+      expect(clientBody(ack2, "ackMessage").ackMessage.cursor).toEqual({ nodeId: "4096", seq: "8", recipient: { nodeId: "4096", userId: "1025" } });
 
       const sent = await sendPromise;
       expect(sent.seq).toBe("8");
@@ -147,8 +150,8 @@ describe("Client", () => {
       expect(handler.messages[1]?.seq).toBe("8");
       expect(store.saved).toEqual(["message", "cursor", "message", "cursor"]);
       expect(store.loadSeenMessages()).toEqual([
-        { nodeId: "4096", seq: "7" },
-        { nodeId: "4096", seq: "8" }
+        { nodeId: "4096", seq: "7", recipient: { nodeId: "4096", userId: "1025" } },
+        { nodeId: "4096", seq: "8", recipient: { nodeId: "4096", userId: "1025" } }
       ]);
     } finally {
       await withTimeout(client.close(), "client close", 1_000);
@@ -424,7 +427,7 @@ describe("Client", () => {
 
       const second = await withTimeout(server.nextConnection(), "second connection");
       const secondLogin = await withTimeout(second.readClientEnvelope(), "second login");
-      expect(clientBody(secondLogin, "login").login.seenMessages).toEqual([{ nodeId: "4096", seq: "11" }]);
+      expect(clientBody(secondLogin, "login").login.seenMessages).toEqual([{ nodeId: "4096", seq: "11", recipient: { nodeId: "4096", userId: "1025" } }]);
       expect(clientBody(secondLogin, "login").login.protocolVersion).toBe("client-v1alpha5");
       await second.sendServerEnvelope(loginResponseEnvelope());
     } finally {
@@ -1093,6 +1096,7 @@ describe("Client", () => {
         body: {
           oneofKind: "sendMessageResponse",
           sendMessageResponse: {
+            traceId: "",
             requestId: sendBody.sendMessage.requestId,
             body: {
               oneofKind: "transientAccepted",
@@ -1507,6 +1511,7 @@ function loginResponseEnvelope(
     body: {
       oneofKind: "loginResponse",
       loginResponse: {
+        reconnectToken: "", reconnectTokenExpiresAtUnix: "0",
         user: userRecord("alice"),
         protocolVersion,
         sessionRef: sessionRefRecord(sessionId)

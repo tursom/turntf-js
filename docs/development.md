@@ -12,6 +12,9 @@
 - `src/generated/client.ts`：由 `proto/client.proto` 生成的 protobuf 类型与编解码器
 - `test/client.test.ts`：WebSocket 客户端主测试
 - `test/smoke.test.ts`：入口导出与基础 smoke 测试
+- `test/unix.test.ts`：原生 UDS 握手、长度帧、取消和背压回归
+- `test/sdk-sync.test.ts`：WS/UDS 共用 token、专用 Stream、trace、recipient 游标、自作用选择器回归
+- `test/http.test.ts`：HTTP metadata 与可选发送 trace
 
 ## 2. 本地开发命令
 
@@ -57,6 +60,7 @@ npm run gen:proto
 
 - 机器上需要可用的 `protoc`
 - 生成结果、公开类型、测试与文档要一起更新
+- SDK 本地协议以服务端 `turntf/proto/client.proto` 为准；保持字节一致，生成时保留 `long_type_string`
 - 任何涉及 `sessionRef`、`AckMessage`、`resolveUserSessions`、`targetSession`、`transientOnly` 的协议改动，都应该同时核对服务端文档和其他 SDK
 
 ## 4. 现有测试覆盖了什么
@@ -86,7 +90,7 @@ npm run gen:proto
 - 每次请求独立超时
 - 非二进制帧与非法 protobuf 帧的 `ProtocolError`
 
-目前没有单独的 `HTTPClient` 集成测试文件。如果后续修改：
+`test/http.test.ts` 使用 mock fetch 验证 HTTP 映射。修改以下内容时同步补回归：
 
 - HTTP 路径
 - JSON 字段映射

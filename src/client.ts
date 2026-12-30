@@ -33,6 +33,7 @@ import {
   resolveUserSessionsFromProto,
   sessionRefFromProto,
   sessionRefToProto,
+  streamFrameFromProto,
   subscriptionFromProto,
   subscriptionsFromProto,
   userMetadataFromProto,
@@ -64,6 +65,10 @@ import {
   type RequestOptions,
   type ScanUserMetadataRequest,
   type SendPacketOptions,
+  type SendMessageOptions,
+  type StreamFrameInput,
+  type StreamFramePushed,
+  type StreamFrameResult,
   type SessionRef,
   type Subscription,
   type UpsertUserMetadataRequest,
@@ -88,9 +93,13 @@ import {
   validateUserMetadataKey,
   validateUserMetadataValuePolicy,
   validateUserMetadataScanRequest,
-  validateUserRef
+  validateUserRef,
+  validateCurrentUserRef,
+  validateStreamFrame
 } from "./validation";
 import { Relay } from "./relay";
+import type { Frame, Transport } from "./transport";
+import { UnixTransport } from "./unix-transport";
 
 const CLIENT_PROTOCOL_VERSION = "client-v1alpha5";
 
@@ -106,6 +115,8 @@ export interface Handler {
   onMessage(message: Message): void | Promise<void>;
   /** 收到新的瞬态数据包时的回调 */
   onPacket(packet: Packet): void | Promise<void>;
+  /** 专用 Stream 帧事件。异步回调不阻塞 reader，可在回调中等待 tracked 发送。 */
+  onStreamFrame?(frame: StreamFramePushed): void | Promise<void>;
   /** 发生错误时的回调 */
   onError(error: unknown): void | Promise<void>;
   /** 连接断开时的回调，提供断开原因 */
@@ -121,16 +132,21 @@ export class NopHandler implements Handler {
   onLogin(_info: LoginInfo): void {}
   onMessage(_message: Message): void {}
   onPacket(_packet: Packet): void {}
+  onStreamFrame(_frame: StreamFramePushed): void {}
   onError(_error: unknown): void {}
   onDisconnect(_error: unknown): void {}
 }
 
 /**
- * WebSocket 客户端选项。
+ * 实时客户端选项，默认 WebSocket，可选 Node 原生 UDS。
  */
 export interface ClientOptions {
   /** 服务器基础 URL，例如 "http://localhost:8080" */
   baseUrl: string;
+  /** 非空时使用 Node 原生 Unix socket；baseUrl 仍用于 HTTP helper。 */
+  unixSocketPath?: string;
+  /** UDS 双向 payload 上限，默认 1 MiB，范围 1..8 MiB；未启用 UDS 时不校验。 */
+  unixMaxFrameBytes?: number;
   /** 登录凭据，支持 (nodeId, userId) 或 loginName 两种方式 */
   credentials: Credentials;
   /** 消息游标存储器，用于消息去重。默认为 MemoryCursorStore */
@@ -162,15 +178,10 @@ interface ServeResult {
   readonly error: unknown;
 }
 
-interface Frame {
-  readonly data: ArrayBuffer | Blob | Uint8Array;
-  readonly isBinary: boolean;
-}
-
 /**
- * turntf WebSocket 客户端，提供基于 WebSocket 协议的双向通信能力。
+ * turntf 实时客户端，提供 WebSocket 或 Node 原生 UDS 双向通信能力。
  * 支持消息的持久化投递和瞬态投递、自动重连、消息去重、频道订阅等特性。
- * 客户端通过 WebSocket 与服务器建立长连接，支持心跳保活和自动重连。
+ * 客户端通过所选传输与服务器建立长连接，支持心跳保活和自动重连。
  *
  * 使用示例：
  * ```ts
@@ -196,14 +207,17 @@ export class Client {
   private readonly ackMessages: boolean;
   private readonly transientOnly: boolean;
   private readonly realtimeStream: boolean;
+  private readonly unixSocketPath: string | undefined;
+  private readonly unixMaxFrameBytes: number;
 
-  private readonly lifecycleAbort = new AbortController();
   private readonly pending = new Map<string, Deferred<unknown>>();
 
   private requestId = 0n;
   private writeChain: Promise<void> = Promise.resolve();
-  private socket: QueuedWebSocket | undefined;
-  private connectingSocket: QueuedWebSocket | undefined;
+  private socket: Transport | undefined;
+  private connectingSocket: Transport | undefined;
+  // 每次显式 connect 启动一个运行周期；取消建连可退出该周期，之后仍可重试。
+  private runAbort = new AbortController();
   private pingTask: Promise<void> | undefined;
   private runTask: Promise<void> | undefined;
   private connectWaiter: Deferred<void> | undefined;
@@ -211,10 +225,12 @@ export class Client {
   private connected = false;
   private closed = false;
   private stopReconnect = false;
+  // WS 与 UDS 共用，仅缓存于当前 Client 内存；HTTP 登录独立管理 Bearer。
+  private reconnectToken: { value: string; expiresAtUnix: string } | undefined;
   private _relay: Relay | undefined;
 
   /**
-   * 创建 WebSocket 客户端实例。
+   * 创建实时客户端实例。
    * 创建后需要调用 connect() 方法建立 WebSocket 连接。
    * 客户端默认启用自动重连，可通过 reconnect 选项关闭。
    *
@@ -254,6 +270,12 @@ export class Client {
     this.ackMessages = options.ackMessages ?? true;
     this.transientOnly = options.transientOnly ?? false;
     this.realtimeStream = options.realtimeStream ?? false;
+    this.unixSocketPath = options.unixSocketPath === "" ? undefined : options.unixSocketPath;
+    this.unixMaxFrameBytes = options.unixMaxFrameBytes ?? 1_048_576;
+    if (this.unixSocketPath != null && (!Number.isInteger(this.unixMaxFrameBytes)
+      || this.unixMaxFrameBytes < 1 || this.unixMaxFrameBytes > 8_388_608)) {
+      throw new Error("unixMaxFrameBytes must be an integer in 1..8388608");
+    }
   }
 
   /** 获取服务器基础 URL */
@@ -348,7 +370,7 @@ export class Client {
   }
 
   /**
-   * 建立 WebSocket 连接。
+   * 建立所选实时传输并完成登录。
    * 如果客户端已连接，则直接返回。
    * 如果客户端已关闭，则抛出 ClosedError。
    * 连接成功后，会触发 handler.onLogin 回调。
@@ -365,12 +387,20 @@ export class Client {
       return;
     }
 
-    const waiter = this.ensureConnectWaiter();
-    this.ensureRunLoop();
-
     const abort = mergeAbortSignals(options);
     try {
+      if (abort.signal.aborted) throw abortReason(abort.signal);
+      if (this.stopReconnect) await waitForPromise(this.awaitRunTask(), abort.signal);
+      const waiter = this.ensureConnectWaiter();
+      this.ensureRunLoop();
       await waitForPromise(waiter.promise, abort.signal);
+    } catch (error) {
+      if (abort.signal.aborted && !this.connected) {
+        this.runAbort.abort(error);
+        await this.connectingSocket?.close();
+        await this.awaitRunTask();
+      }
+      throw error;
     } finally {
       abort.cleanup();
     }
@@ -390,7 +420,7 @@ export class Client {
 
     this.closed = true;
     this.stopReconnect = true;
-    this.lifecycleAbort.abort(new ClosedError());
+    this.runAbort.abort(new ClosedError());
     this.rejectConnectWaiter(new ClosedError());
     this.failAllPending(new ClosedError());
 
@@ -442,7 +472,7 @@ export class Client {
    * @throws {NotConnectedError} 如果未连接
    * @throws {ClosedError} 如果客户端已关闭
    */
-  async sendMessage(target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message> {
+  async sendMessage(target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message> {
     validateUserRef(target, "target");
     if (body.length === 0) {
       throw new Error("body is required");
@@ -458,7 +488,8 @@ export class Client {
             body: new Uint8Array(body),
             deliveryKind: ClientDeliveryKind.PERSISTENT,
             deliveryMode: 0,
-            syncMode: ClientMessageSyncMode.UNSPECIFIED
+            syncMode: messageSyncMode(options?.syncMode),
+            traceRequested: options?.traceRequested ?? false
           }
         }
       }),
@@ -478,7 +509,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 发送的消息对象
    */
-  postMessage(target: UserRef, body: Uint8Array, options?: RequestOptions): Promise<Message> {
+  postMessage(target: UserRef, body: Uint8Array, options?: SendMessageOptions): Promise<Message> {
     return this.sendMessage(target, body, options);
   }
 
@@ -518,7 +549,8 @@ export class Client {
           body: new Uint8Array(body),
           deliveryKind: ClientDeliveryKind.TRANSIENT,
           deliveryMode: deliveryModeToProto(deliveryMode),
-          syncMode: ClientMessageSyncMode.UNSPECIFIED
+          syncMode: ClientMessageSyncMode.UNSPECIFIED,
+          traceRequested: options?.traceRequested ?? false
         };
         if (options?.targetSession != null) {
           Object.assign(sendMessage, {
@@ -556,6 +588,32 @@ export class Client {
     options?: SendPacketOptions
   ): Promise<RelayAccepted> {
     return this.sendPacket(target, body, deliveryMode, options);
+  }
+
+  /** request_id=0，只等待本地写成功。服务端无成功响应，后续连接级错误交给 onError。 */
+  async sendStreamFrame(frame: StreamFrameInput, options?: RequestOptions): Promise<void> {
+    validateStreamFrame(frame);
+    const abort = mergeAbortSignals({ ...options, timeoutMs: options?.timeoutMs ?? this.requestTimeoutMs });
+    try {
+      await waitForPromise(this.sendEnvelope({
+        body: { oneofKind: "streamFrame", streamFrame: { ...frame, requestId: "0" } }
+      }, abort.signal), abort.signal);
+    } finally {
+      abort.cleanup();
+    }
+  }
+
+  /** 分配非零 request_id，等待服务端 result/error；支持限时取消，断线失败，不自动重放。 */
+  async sendStreamFrameTracked(frame: StreamFrameInput, options?: RequestOptions): Promise<StreamFrameResult> {
+    validateStreamFrame(frame);
+    const result = await this.rpc((requestId) => ({
+      body: { oneofKind: "streamFrame", streamFrame: { ...frame, requestId } }
+    }), options);
+    if (result == null || typeof result !== "object" || !("requestId" in result)
+      || typeof result.requestId !== "string") {
+      throw new ProtocolError("missing stream_frame_result");
+    }
+    return { requestId: result.requestId };
   }
 
   /**
@@ -619,14 +677,14 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 用户信息
    */
-  async getUser(target: UserRef, options?: RequestOptions): Promise<User> {
-    validateUserRef(target, "target");
+  async getUser(target?: UserRef, options?: RequestOptions): Promise<User> {
+    validateCurrentUserRef(target, "target");
 
     const result = await this.rpc(
       (requestId) => ({
         body: {
           oneofKind: "getUser",
-          getUser: { requestId, user: userRefToProto(target) }
+          getUser: { requestId, user: currentUserToProto(target) }
         }
       }),
       options
@@ -763,8 +821,8 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 用户元数据对象
    */
-  async getUserMetadata(owner: UserRef, key: string, options?: RequestOptions): Promise<UserMetadata> {
-    validateUserRef(owner, "owner");
+  async getUserMetadata(owner: UserRef | undefined, key: string, options?: RequestOptions): Promise<UserMetadata> {
+    validateCurrentUserRef(owner, "owner");
     validateUserMetadataKey(key, "key");
 
     const result = await this.rpc(
@@ -773,7 +831,7 @@ export class Client {
           oneofKind: "getUserMetadata",
           getUserMetadata: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             key
           }
         }
@@ -799,12 +857,12 @@ export class Client {
    * @returns 更新后的用户元数据对象
    */
   async upsertUserMetadata(
-    owner: UserRef,
+    owner: UserRef | undefined,
     key: string,
     request: UpsertUserMetadataRequest,
     options?: RequestOptions
   ): Promise<UserMetadata> {
-    validateUserRef(owner, "owner");
+    validateCurrentUserRef(owner, "owner");
     validateUserMetadataKey(key, "key");
     if (request.value == null) {
       throw new Error("value is required");
@@ -815,7 +873,7 @@ export class Client {
       (requestId) => {
         const upsertUserMetadata: ProtoUpsertUserMetadataRequest = {
           requestId,
-          owner: userRefToProto(owner),
+          owner: currentUserToProto(owner),
           key,
           value: request.value
         };
@@ -845,8 +903,8 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 被删除的用户元数据对象（包含删除时间）
    */
-  async deleteUserMetadata(owner: UserRef, key: string, options?: RequestOptions): Promise<UserMetadata> {
-    validateUserRef(owner, "owner");
+  async deleteUserMetadata(owner: UserRef | undefined, key: string, options?: RequestOptions): Promise<UserMetadata> {
+    validateCurrentUserRef(owner, "owner");
     validateUserMetadataKey(key, "key");
 
     const result = await this.rpc(
@@ -855,7 +913,7 @@ export class Client {
           oneofKind: "deleteUserMetadata",
           deleteUserMetadata: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             key
           }
         }
@@ -878,11 +936,11 @@ export class Client {
    * @returns 元数据扫描结果（包含匹配项列表和下一页游标）
    */
   async scanUserMetadata(
-    owner: UserRef,
+    owner?: UserRef,
     request: ScanUserMetadataRequest = {},
     options?: RequestOptions
   ): Promise<UserMetadataScanResult> {
-    validateUserRef(owner, "owner");
+    validateCurrentUserRef(owner, "owner");
     validateUserMetadataScanRequest(request, "request");
 
     const result = await this.rpc(
@@ -891,7 +949,7 @@ export class Client {
           oneofKind: "scanUserMetadata",
           scanUserMetadata: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             prefix: request.prefix ?? "",
             after: request.after ?? "",
             limit: request.limit ?? 0
@@ -917,8 +975,8 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 附件对象
    */
-  async upsertAttachment(owner: UserRef, subject: UserRef, attachmentType: AttachmentType, configJson = new Uint8Array(), options?: RequestOptions): Promise<Attachment> {
-    validateUserRef(owner, "owner");
+  async upsertAttachment(owner: UserRef | undefined, subject: UserRef, attachmentType: AttachmentType, configJson = new Uint8Array(), options?: RequestOptions): Promise<Attachment> {
+    validateAttachmentOwner(owner, attachmentType);
     validateUserRef(subject, "subject");
     const result = await this.rpc(
       (requestId) => ({
@@ -926,7 +984,7 @@ export class Client {
           oneofKind: "upsertUserAttachment",
           upsertUserAttachment: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             subject: userRefToProto(subject),
             attachmentType: attachmentTypeToProto(attachmentType),
             configJson
@@ -950,8 +1008,8 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 被删除的附件对象（包含删除时间）
    */
-  async deleteAttachment(owner: UserRef, subject: UserRef, attachmentType: AttachmentType, options?: RequestOptions): Promise<Attachment> {
-    validateUserRef(owner, "owner");
+  async deleteAttachment(owner: UserRef | undefined, subject: UserRef, attachmentType: AttachmentType, options?: RequestOptions): Promise<Attachment> {
+    validateAttachmentOwner(owner, attachmentType);
     validateUserRef(subject, "subject");
     const result = await this.rpc(
       (requestId) => ({
@@ -959,7 +1017,7 @@ export class Client {
           oneofKind: "deleteUserAttachment",
           deleteUserAttachment: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             subject: userRefToProto(subject),
             attachmentType: attachmentTypeToProto(attachmentType)
           }
@@ -981,15 +1039,15 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 附件对象数组
    */
-  async listAttachments(owner: UserRef, attachmentType?: AttachmentType, options?: RequestOptions): Promise<Attachment[]> {
-    validateUserRef(owner, "owner");
+  async listAttachments(owner?: UserRef, attachmentType?: AttachmentType, options?: RequestOptions): Promise<Attachment[]> {
+    validateAttachmentOwner(owner, attachmentType);
     const result = await this.rpc(
       (requestId) => ({
         body: {
           oneofKind: "listUserAttachments",
           listUserAttachments: {
             requestId,
-            owner: userRefToProto(owner),
+            owner: currentUserToProto(owner),
             attachmentType: attachmentType == null ? 0 : attachmentTypeToProto(attachmentType)
           }
         }
@@ -1011,7 +1069,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 订阅对象
    */
-  async subscribeChannel(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
+  async subscribeChannel(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
     const attachment = await this.upsertAttachment(subscriber, channel, "channel_subscription", new Uint8Array(), options);
     return {
       subscriber: attachment.owner,
@@ -1030,7 +1088,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 订阅对象
    */
-  createSubscription(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
+  createSubscription(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
     return this.subscribeChannel(subscriber, channel, options);
   }
 
@@ -1042,7 +1100,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 取消订阅的对象（包含删除时间）
    */
-  async unsubscribeChannel(subscriber: UserRef, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
+  async unsubscribeChannel(subscriber: UserRef | undefined, channel: UserRef, options?: RequestOptions): Promise<Subscription> {
     const attachment = await this.deleteAttachment(subscriber, channel, "channel_subscription", options);
     return {
       subscriber: attachment.owner,
@@ -1060,7 +1118,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 订阅对象数组
    */
-  async listSubscriptions(subscriber: UserRef, options?: RequestOptions): Promise<Subscription[]> {
+  async listSubscriptions(subscriber?: UserRef, options?: RequestOptions): Promise<Subscription[]> {
     const items = await this.listAttachments(subscriber, "channel_subscription", options);
     return items.map((attachment) => ({
       subscriber: attachment.owner,
@@ -1080,7 +1138,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 黑名单条目
    */
-  async blockUser(owner: UserRef, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry> {
+  async blockUser(owner: UserRef | undefined, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry> {
     const attachment = await this.upsertAttachment(owner, blocked, "user_blacklist", new Uint8Array(), options);
     return {
       owner: attachment.owner,
@@ -1099,7 +1157,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 黑名单条目（包含删除时间）
    */
-  async unblockUser(owner: UserRef, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry> {
+  async unblockUser(owner: UserRef | undefined, blocked: UserRef, options?: RequestOptions): Promise<BlacklistEntry> {
     const attachment = await this.deleteAttachment(owner, blocked, "user_blacklist", options);
     return {
       owner: attachment.owner,
@@ -1117,7 +1175,7 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 黑名单条目数组
    */
-  async listBlockedUsers(owner: UserRef, options?: RequestOptions): Promise<BlacklistEntry[]> {
+  async listBlockedUsers(owner?: UserRef, options?: RequestOptions): Promise<BlacklistEntry[]> {
     const items = await this.listAttachments(owner, "user_blacklist", options);
     return items.map((attachment) => ({
       owner: attachment.owner,
@@ -1136,8 +1194,8 @@ export class Client {
    * @param options - 可选的请求选项
    * @returns 消息对象数组
    */
-  async listMessages(target: UserRef, limit = 0, options?: RequestOptions): Promise<Message[]> {
-    validateUserRef(target, "target");
+  async listMessages(target?: UserRef, limit = 0, options?: RequestOptions): Promise<Message[]> {
+    validateCurrentUserRef(target, "target");
     validateLimit(limit, "limit");
 
     const result = await this.rpc(
@@ -1146,7 +1204,7 @@ export class Client {
           oneofKind: "listMessages",
           listMessages: {
             requestId,
-            user: userRefToProto(target),
+            user: currentUserToProto(target),
             limit
           }
         }
@@ -1317,6 +1375,9 @@ export class Client {
     if (this.runTask != null) {
       return;
     }
+    this.runAbort = new AbortController();
+    // unauthorized 后只有调用方显式 connect 才开始新的密码登录周期。
+    this.stopReconnect = false;
     const task = this.run();
     const trackedTask = task.finally(() => {
       if (this.runTask === trackedTask) {
@@ -1364,21 +1425,24 @@ export class Client {
 
   private async run(): Promise<void> {
     let delayMs = this.initialReconnectDelayMs;
-    while (!this.closed) {
+    while (!this.closed && !this.runAbort.signal.aborted) {
       const result = await this.connectAndServe();
       if (result.connected) {
         delayMs = this.initialReconnectDelayMs;
       }
-      if (this.closed || !this.shouldRetry(result.error)) {
+      if (this.closed || this.runAbort.signal.aborted || !this.shouldRetry(result.error)) {
         this.rejectConnectWaiter(result.error);
         this.failAllPending(result.error);
+        if (!this.closed && !this.runAbort.signal.aborted) void this.safeHandlerCall(this.handler.onError, result.error);
         return;
       }
       await this.safeHandlerCall(this.handler.onError, result.error);
       try {
-        await sleep(delayMs, this.lifecycleAbort.signal);
+        await sleep(delayMs, this.runAbort.signal);
       } catch {
-        this.failAllPending(new ClosedError());
+        const error = abortReason(this.runAbort.signal);
+        this.rejectConnectWaiter(error);
+        this.failAllPending(error);
         return;
       }
       delayMs = Math.min(delayMs * 2, this.maxReconnectDelayMs);
@@ -1391,15 +1455,21 @@ export class Client {
     }
 
     let connected = false;
-    let socket: QueuedWebSocket | undefined;
+    let socket: Transport | undefined;
     const pingAbort = new AbortController();
 
     try {
       const seen = await Promise.resolve(this.cursorStore.loadSeenMessages());
+      if (this.runAbort.signal.aborted) throw abortReason(this.runAbort.signal);
       socket = await this.dial();
       this.connectingSocket = socket;
+      if (this.reconnectToken != null
+        && BigInt(this.reconnectToken.expiresAtUnix) <= BigInt(Math.floor(Date.now() / 1_000))) {
+        this.reconnectToken = undefined;
+      }
       const login = {
-        password: passwordWireValue(this.credentials.password),
+        password: this.reconnectToken == null ? passwordWireValue(this.credentials.password) : "",
+        reconnectToken: this.reconnectToken?.value ?? "",
         seenMessages: seen.map(cursorToProto),
         transientOnly: this.transientOnly,
         loginName: isLoginNameCredentials(this.credentials) ? normalizeLoginName(this.credentials.loginName) : "",
@@ -1421,7 +1491,7 @@ export class Client {
       });
 
       const loginInfo = this.expectLogin(await this.readProto(socket));
-      if (this.closed) {
+      if (this.closed || this.runAbort.signal.aborted) {
         this.connectingSocket = undefined;
         await socket.close();
         return { connected: false, error: new ClosedError() };
@@ -1474,12 +1544,15 @@ export class Client {
     }
   }
 
-  private async dial(): Promise<QueuedWebSocket> {
+  private async dial(): Promise<Transport> {
+    if (this.unixSocketPath != null) {
+      return UnixTransport.dial(this.unixSocketPath, this.unixMaxFrameBytes, this.realtimeStream, this.runAbort.signal);
+    }
     const wsUrl = websocketUrl(this.baseUrl, this.realtimeStream);
     const ws = new globalThis.WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
     try {
-      await waitForSocketOpen(ws);
+      await waitForPromise(waitForSocketOpen(ws), this.runAbort.signal);
       return new QueuedWebSocket(ws, () => this.closed);
     } catch (error) {
       try {
@@ -1501,13 +1574,22 @@ export class Client {
             `unsupported login response protocol version: got=${JSON.stringify(got)} want=${JSON.stringify(CLIENT_PROTOCOL_VERSION)}`
           );
         }
-        return {
+        const response = env.body.loginResponse;
+        const info: LoginInfo = {
           user: userFromProto(env.body.loginResponse.user),
           protocolVersion: got,
           sessionRef: sessionRefFromProto(env.body.loginResponse.sessionRef)
         };
+        this.reconnectToken = undefined;
+        if (response.reconnectToken !== "") {
+          info.reconnectToken = response.reconnectToken;
+          info.reconnectTokenExpiresAtUnix = response.reconnectTokenExpiresAtUnix;
+          this.reconnectToken = { value: response.reconnectToken, expiresAtUnix: response.reconnectTokenExpiresAtUnix };
+        }
+        return info;
       }
       case "error": {
+        if (env.body.error.code === "unauthorized") this.reconnectToken = undefined;
         this.stopReconnect = env.body.error.code === "unauthorized"
           || env.body.error.code === "unsupported_protocol_version";
         throw new ServerError(env.body.error.code, env.body.error.message, env.body.error.requestId);
@@ -1517,7 +1599,7 @@ export class Client {
     }
   }
 
-  private async readLoop(socket: QueuedWebSocket): Promise<unknown> {
+  private async readLoop(socket: Transport): Promise<unknown> {
     while (true) {
       let env: ProtoServerEnvelope;
       try {
@@ -1525,6 +1607,7 @@ export class Client {
       } catch (error) {
         return error;
       }
+      if (this.socket !== socket || this.closed) return new ClosedError();
       try {
         await this.handleServerEnvelope(env);
       } catch (error) {
@@ -1535,6 +1618,15 @@ export class Client {
 
   private async handleServerEnvelope(env: ProtoServerEnvelope): Promise<void> {
     switch (env.body.oneofKind) {
+      case "streamFrame": {
+        const frame = streamFrameFromProto(env.body.streamFrame);
+        // 回调可能等待 sendStreamFrameTracked。不能让 reader 等待它，否则 result 无人读取。
+        if (this.handler.onStreamFrame != null) void this.safeHandlerCall(this.handler.onStreamFrame, frame);
+        return;
+      }
+      case "streamFrameResult":
+        this.resolvePending(env.body.streamFrameResult.requestId, { requestId: env.body.streamFrameResult.requestId } satisfies StreamFrameResult);
+        return;
       case "messagePushed": {
         const message = messageFromProto(env.body.messagePushed.message);
         await this.persistAndDispatchMessage(message);
@@ -1671,6 +1763,7 @@ export class Client {
       case "message": {
         try {
           const message = messageFromProto(response.body.message);
+          if (response.traceId !== "") message.traceId = response.traceId;
           await this.persistAndDispatchMessage(message);
           this.resolvePending(requestId, message);
         } catch (error) {
@@ -1678,9 +1771,12 @@ export class Client {
         }
         return;
       }
-      case "transientAccepted":
-        this.resolvePending(requestId, relayAcceptedFromProto(response.body.transientAccepted));
+      case "transientAccepted": {
+        const accepted = relayAcceptedFromProto(response.body.transientAccepted);
+        if (response.traceId !== "") accepted.traceId = response.traceId;
+        this.resolvePending(requestId, accepted);
         return;
+      }
       default:
         this.rejectPending(requestId, new ProtocolError("empty send_message_response"));
     }
@@ -1744,8 +1840,11 @@ export class Client {
         : { signal: options.signal, timeoutMs: options.timeoutMs ?? this.requestTimeoutMs }
     );
     try {
-      await this.sendEnvelope(build(requestId));
-      return await waitForPromise(pending.promise, abort.signal);
+      if (abort.signal.aborted) throw abortReason(abort.signal);
+      return await waitForPromise((async () => {
+        await this.sendEnvelope(build(requestId), abort.signal);
+        return pending.promise;
+      })(), abort.signal);
     } finally {
       abort.cleanup();
       this.pending.delete(requestId);
@@ -1796,7 +1895,7 @@ export class Client {
     return !(error instanceof ClosedError);
   }
 
-  private async sendEnvelope(env: Parameters<typeof ProtoClientEnvelope.toBinary>[0]): Promise<void> {
+  private async sendEnvelope(env: Parameters<typeof ProtoClientEnvelope.toBinary>[0], signal?: AbortSignal): Promise<void> {
     const socket = this.socket;
     if (this.closed) {
       throw new ClosedError();
@@ -1804,21 +1903,28 @@ export class Client {
     if (socket == null || !socket.isOpen()) {
       throw new NotConnectedError();
     }
-    await this.writeProto(socket, env);
+    await this.writeProto(socket, env, signal);
   }
 
-  private async writeProto(socket: QueuedWebSocket, env: Parameters<typeof ProtoClientEnvelope.toBinary>[0]): Promise<void> {
+  private async writeProto(socket: Transport, env: Parameters<typeof ProtoClientEnvelope.toBinary>[0], signal?: AbortSignal): Promise<void> {
     const payload = ProtoClientEnvelope.toBinary(ProtoClientEnvelope.create(env));
-    const writeTask = this.writeChain.catch(() => undefined).then(() => socket.write(payload));
+    const writeTask = this.writeChain.catch(() => undefined).then(() => {
+      if (signal?.aborted) throw abortReason(signal);
+      if (this.closed || this.runAbort.signal.aborted) throw new ClosedError();
+      return socket.write(payload, signal);
+    });
     this.writeChain = writeTask.then(() => undefined, () => undefined);
     try {
       await writeTask;
     } catch (error) {
+      if (signal?.aborted) throw abortReason(signal);
+      if (this.closed) throw new ClosedError();
+      if (error instanceof ProtocolError) throw error;
       throw ensureConnectionError("write", error);
     }
   }
 
-  private async readProto(socket: QueuedWebSocket): Promise<ProtoServerEnvelope> {
+  private async readProto(socket: Transport): Promise<ProtoServerEnvelope> {
     const frame = await socket.read();
     if (!frame.isBinary) {
       throw new ProtocolError("invalid protobuf frame");
@@ -1841,7 +1947,7 @@ export class Client {
   }
 }
 
-class QueuedWebSocket {
+class QueuedWebSocket implements Transport {
   private readonly frames: Frame[] = [];
   private readonly waiters: Deferred<Frame>[] = [];
   private readonly closePromise: Promise<void>;
@@ -1948,6 +2054,26 @@ function validateLimit(value: number, field: string): void {
   }
 }
 
+function currentUserToProto(ref: UserRef | undefined): UserRef {
+  return ref == null ? { nodeId: "0", userId: "0" } : userRefToProto(ref);
+}
+
+function validateAttachmentOwner(owner: UserRef | undefined, type?: AttachmentType): void {
+  if (type === "channel_manager" || type === "channel_writer") {
+    if (owner == null) throw new Error("owner is required for channel_manager/channel_writer");
+    validateUserRef(owner, "owner");
+  } else {
+    validateCurrentUserRef(owner, "owner");
+  }
+}
+
+function messageSyncMode(mode: SendMessageOptions["syncMode"]): ClientMessageSyncMode {
+  if (mode == null) return ClientMessageSyncMode.UNSPECIFIED;
+  if (mode === "force_sync") return ClientMessageSyncMode.FORCE_SYNC;
+  if (mode === "no_sync") return ClientMessageSyncMode.NO_SYNC;
+  throw new Error("invalid syncMode");
+}
+
 function normalizeListUsersName(name: string | undefined): string {
   return name?.trim() ?? "";
 }
@@ -2032,6 +2158,7 @@ function rawDataToBytes(data: ArrayBuffer | Blob | Uint8Array): Uint8Array | Pro
 
 function waitForPromise<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void promise.catch(() => undefined);
     return Promise.reject(abortReason(signal));
   }
   return new Promise<T>((resolve, reject) => {

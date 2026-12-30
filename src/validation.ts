@@ -9,6 +9,7 @@ import {
   type MessageCursor,
   type ScanUserMetadataRequest,
   type SessionRef,
+  type StreamFrameInput,
   SystemUserMetadataKey,
   type UserRef
 } from "./types";
@@ -79,6 +80,22 @@ export function validateUserRef(ref: UserRef, field = "user"): void {
  */
 export function isZeroUserRef(ref: UserRef | undefined): boolean {
   return ref?.nodeId === "0" && ref.userId === "0";
+}
+
+/** 服务端注释允许的当前用户选择器：省略或完整零值；半空值仍拒绝。 */
+export function validateCurrentUserRef(ref: UserRef | undefined, field = "user"): void {
+  if (ref != null && !isZeroUserRef(ref)) validateUserRef(ref, field);
+}
+
+export function validateStreamFrame(frame: StreamFrameInput): void {
+  validateUserRef(frame.target, "target");
+  validateSessionRef(frame.targetSession, "targetSession");
+  if (frame.streamId.length !== 16) throw new Error("streamId must contain exactly 16 bytes");
+  if (!Number.isInteger(frame.kind) || frame.kind < 1 || frame.kind > 6) throw new Error("kind must be in 1..6");
+  for (const field of ["epoch", "offset", "window"] as const) {
+    assertDecimalString(frame[field], field);
+    if (BigInt(frame[field]) > 0xffffffffffffffffn) throw new Error(`${field} exceeds uint64`);
+  }
 }
 
 /**
@@ -382,10 +399,10 @@ export function validateHTTPUpsertUserMetadataRequest(
  * 从消息对象中提取游标信息（nodeId 和 seq）。
  *
  * @param message - 消息对象
- * @returns 包含 nodeId 和 seq 的游标对象
+ * @returns 包含 recipient、nodeId 和 seq 的游标对象
  */
 export function cursorForMessage(message: Message): MessageCursor {
-  return { nodeId: message.nodeId, seq: message.seq };
+  return { nodeId: message.nodeId, seq: message.seq, recipient: { ...message.recipient } };
 }
 
 /**

@@ -80,6 +80,8 @@ export interface SessionRef {
  * 在消息拉取和去重场景中使用。
  */
 export interface MessageCursor {
+  /** 消息所属收件箱；旧游标省略时服务端按当前登录用户处理。 */
+  recipient?: UserRef;
   /** 节点 ID */
   nodeId: string;
   /** 序列号 */
@@ -117,6 +119,8 @@ export interface User {
  * 消息会被存储在目标节点上，接收方可以通过拉取或推送方式获取。
  */
 export interface Message {
+  /** 显式请求诊断时，发送响应附带的轨迹 ID。 */
+  traceId?: string;
   /** 接收者引用 */
   recipient: UserRef;
   /** 消息所在节点 ID */
@@ -160,6 +164,8 @@ export interface Packet {
  * 仅表示服务器已接收消息，不代表消息已送达目标用户。
  */
 export interface RelayAccepted {
+  /** 显式请求诊断时返回；受理不表示已送达。 */
+  traceId?: string;
   /** 数据包 ID */
   packetId: string;
   /** 源节点 ID */
@@ -552,6 +558,8 @@ export interface PeerStatus {
  * 包含消息窗口、事件序列、写入门控、冲突统计、消息裁剪、投影和对等节点状态。
  */
 export interface OperationsStatus {
+  /** 事件日志裁剪状态；旧的自定义实现可以省略。 */
+  eventLogTrim?: MessageTrimStatus;
   /** 节点 ID */
   nodeId: string;
   /** 消息窗口大小 */
@@ -584,6 +592,10 @@ export interface DeleteUserResult {
  * 登录成功信息，包含用户详情、协议版本和当前会话引用。
  */
 export interface LoginInfo {
+  /** 仅供长连接重连使用，不能作为 HTTP Bearer。旧服务可不返回。 */
+  reconnectToken?: string;
+  /** Unix 秒，保留完整 int64 十进制字符串。 */
+  reconnectTokenExpiresAtUnix?: string;
   /** 用户信息 */
   user: User;
   /** 协议版本号 */
@@ -729,11 +741,56 @@ export interface RequestOptions {
 }
 
 /**
- * 发送数据包的选项，继承 RequestOptions。
+ * 发送轨迹选项，继承请求取消和超时选项。
  */
-export interface SendPacketOptions extends RequestOptions {
+export interface TraceOptions extends RequestOptions {
+  /** 仅显式诊断时开启，响应的 traceId 可用于管理员查询。 */
+  traceRequested?: boolean;
+}
+
+export interface SendMessageOptions extends TraceOptions {
+  /** 只适用于持久消息。 */
+  syncMode?: "force_sync" | "no_sync";
+}
+
+export interface SendPacketOptions extends TraceOptions {
   /** 目标会话（指定后只投递到特定会话） */
   targetSession?: SessionRef;
+}
+
+/** 专用点对点 Stream 帧类型；与 RelayEnvelope 的 kind 独立。 */
+export const StreamFrameKind = {
+  Open: 1, OpenAck: 2, Resume: 3, Data: 4, Ack: 5, Close: 6
+} as const;
+export type StreamFrameKind = (typeof StreamFrameKind)[keyof typeof StreamFrameKind];
+
+/** 专用 Stream 的公共字段，所有 uint64 保持十进制字符串。 */
+export interface StreamFrameFields {
+  streamId: Uint8Array;
+  kind: StreamFrameKind;
+  epoch: string;
+  offset: string;
+  window: string;
+  payload: Uint8Array;
+}
+
+export interface StreamFrameRequest extends StreamFrameFields {
+  requestId: string;
+  target: UserRef;
+  targetSession: SessionRef;
+}
+/** requestId 由发送方法分配：本地写成功模式为 0，tracked 模式为非零。 */
+export type StreamFrameInput = Omit<StreamFrameRequest, "requestId">;
+
+export interface StreamFramePushed extends StreamFrameFields {
+  sender: UserRef;
+  recipient: UserRef;
+  sourceSession: SessionRef;
+}
+
+/** 仅表示服务端完成本帧处理，不表示对端累计 ACK。 */
+export interface StreamFrameResult {
+  requestId: string;
 }
 
 /**

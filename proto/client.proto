@@ -32,6 +32,7 @@ message ClientEnvelope {
     DeleteUserMetadataRequest delete_user_metadata = 21;
     ScanUserMetadataRequest scan_user_metadata = 22;
     ListUsersRequest list_users = 23;
+    StreamFrameRequest stream_frame = 26;
   }
 }
 
@@ -65,9 +66,38 @@ message ServerEnvelope {
     DeleteUserMetadataResponse delete_user_metadata_response = 23;
     ScanUserMetadataResponse scan_user_metadata_response = 24;
     ListUsersResponse list_users_response = 25;
+    StreamFramePushed stream_frame = 26;
+    StreamFrameResult stream_frame_result = 27;
   }
 }
 
+message StreamFrameResult {
+  uint64 request_id = 1;
+}
+
+message StreamFrameRequest {
+  uint64 request_id = 1;
+  UserRef target = 2;
+  SessionRef target_session = 3;
+  bytes stream_id = 4;
+  uint32 kind = 5;
+  uint64 epoch = 6;
+  uint64 offset = 7;
+  uint64 window = 8;
+  bytes payload = 9;
+}
+
+message StreamFramePushed {
+  UserRef sender = 1;
+  UserRef recipient = 2;
+  SessionRef source_session = 3;
+  bytes stream_id = 4;
+  uint32 kind = 5;
+  uint64 epoch = 6;
+  uint64 offset = 7;
+  uint64 window = 8;
+  bytes payload = 9;
+}
 message LoginRequest {
   reserved "node_id", "user_id";
 
@@ -77,12 +107,17 @@ message LoginRequest {
   repeated MessageCursor seen_messages = 4;
   bool transient_only = 5;
   string protocol_version = 6;
+  // 短期重连凭据；提供时优先于 password 校验。
+  string reconnect_token = 7;
 }
 
 message LoginResponse {
   User user = 1;
   string protocol_version = 2;
   SessionRef session_ref = 3;
+  // 每次成功登录都会签发或刷新；仅用于后续长连接登录。
+  string reconnect_token = 4;
+  int64 reconnect_token_expires_at_unix = 5;
 }
 
 message SendMessageRequest {
@@ -95,6 +130,7 @@ message SendMessageRequest {
   ClientDeliveryMode delivery_mode = 5;
   ClientMessageSyncMode sync_mode = 6;
   SessionRef target_session = 7;
+  bool trace_requested = 8;
 }
 
 message SendMessageResponse {
@@ -105,6 +141,7 @@ message SendMessageResponse {
     Message message = 2;
     TransientAccepted transient_accepted = 3;
   }
+  string trace_id = 4;
 }
 
 message MessagePushed {
@@ -426,6 +463,7 @@ message BytesField {
 message MessageCursor {
   int64 node_id = 1;
   int64 seq = 2;
+  UserRef recipient = 3;
 }
 
 enum ClientDeliveryKind {
